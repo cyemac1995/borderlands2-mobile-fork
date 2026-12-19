@@ -513,16 +513,15 @@ static void find_array(FILE *o) {
  if (plausible_ptr(pv)) continue;
  }
    // 只从串首开始数                
-uint64_t cnt = 1, q = lo + off + i + 8, w; int nulls = 0;
-while (cnt < 250000 && q + 8 <= hi) {
+uint64_t cnt = 1, q = lo + off + i + 8, w;
+while (cnt < 200000 && q + 8 <= hi) {
     if (q + 8 <= lo + off + n) memcpy(&w, g_pbuf + (size_t)(q - (lo + off)), 8);
     else if (!safe_read(q, &w, 8)) break;
-    if (w == 0) { if (++nulls > 8) break; cnt++; q += 8; continue; }
     if (!plausible_ptr(w)) break;
-    nulls = 0;
     cnt++;
     q += 8;
 }
+
 
                 if (cnt >= 256) {
    // 只有很长的串才验证：�?GNames 三万多项，且每一项都是名字条�?                    
