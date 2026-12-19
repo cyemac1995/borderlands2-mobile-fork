@@ -733,13 +733,14 @@ static int cheat_names_ok(void) {
 static void cheat_refresh(void) {
     if (g_gobj_sym) { g_gobj_data = rd64(g_gobj_sym); g_gobj_num = rd32(g_gobj_sym + 8); }
     if (!g_cheat_class) return;
-    if (g_cheat_inst && rd64(g_cheat_inst + 0x50) == g_cheat_class) return;
+    if (g_cheat_inst && rd64(g_cheat_inst + 0x50) == g_cheat_class && rd64(g_cheat_inst + 0x40) != 0) return;
     g_cheat_inst = 0;
-    for (int32_t i = 0; i < g_gobj_num && !g_cheat_inst; i++) {
+    for (int32_t i = g_gobj_num - 1; i >= 0 && !g_cheat_inst; i--) {
         uint64_t o = rd64(g_gobj_data + (uint64_t)i * 8);
-        if (o && rd64(o + 0x50) == g_cheat_class && cheat_name_is(o, "WillowCheatManager")) g_cheat_inst = o;
+        if (o && rd64(o + 0x50) == g_cheat_class && rd64(o + 0x40) != 0 && cheat_name_is(o, "WillowCheatManager")) g_cheat_inst = o;
     }
 }
+
 static int cheat_has_member(uint64_t cls) {
     for (int32_t i = 0; i < g_gobj_num; i++) {
         uint64_t o = rd64(g_gobj_data + (uint64_t)i * 8);
@@ -1723,13 +1724,15 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
 
         uintptr_t pc = (uintptr_t)live_pc;
     if (pc < 0x1040000000ull || pc >= 0x1a00000000ull || rd64(pc + 0x40) == 0) return;
-    if (g_pc_inst != pc) {
+        if (g_pc_inst != pc) {
         g_pc_inst = pc;
         g_pitch_offs[0] = 0xa4; g_num_pitch = 1;
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
         g_mirrors_done  = 0;
         cheat_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
+        __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
+
 
 
     float live_fov = 85.0f;
@@ -2057,17 +2060,31 @@ void dm_bl2_cheat_tick(void) {
         if (g_pe_orig) { snprintf(g_pending, sizeof g_pending, "%s", buf); __atomic_store_n(&g_pending_on, 1, __ATOMIC_RELEASE); }
         else cheat_run(buf);
     }
+            static char q_lines[16][128];
+    static int q_head = 0, q_tail = 0;
+    if (q_head != q_tail && !__atomic_load_n(&g_pending_on, __ATOMIC_ACQUIRE)) {
+        if (g_pe_orig) {
+            snprintf(g_pending, sizeof g_pending, "%s", q_lines[q_head]);
+            q_head = (q_head + 1) & 15;
+            __atomic_store_n(&g_pending_on, 1, __ATOMIC_RELEASE);
+        } else {
+            cheat_run(q_lines[q_head]);
+            q_head = (q_head + 1) & 15;
+        }
+    }
     static unsigned n;
-    if ((n++ & 15) != 0) return;
+    if ((n++ & 7) != 0) return;
     char rq[1100]; snprintf(rq, sizeof rq, "%s/cheat.req", g_dir);
     FILE *f = fopen(rq, "r");
     if (!f) return;
-    char line[128]; if (!fgets(line, sizeof line, f)) line[0] = 0;
-    fclose(f); unlink(rq);   // 先删再执行：命令即使让游戏崩了也不会在下次启动重复
-    if (g_pe_orig) {         // hook 在：交给游戏线程执行（生成角色才安全）
-        snprintf(g_pending, sizeof g_pending, "%s", line);
-        __atomic_store_n(&g_pending_on, 1, __ATOMIC_RELEASE);
-    } else cheat_run(line);   // 没装上 hook：退回出图线程直接执行
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+        int next = (q_tail + 1) & 15;
+        if (next == q_head) break;
+        snprintf(q_lines[q_tail], sizeof q_lines[q_tail], "%s", line);
+        q_tail = next;
+    }
+    fclose(f); unlink(rq);
 }
 static void *thread_main(void *arg) {
     (void)arg;
