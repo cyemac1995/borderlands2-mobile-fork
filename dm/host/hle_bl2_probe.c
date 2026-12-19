@@ -513,24 +513,28 @@ static void find_array(FILE *o) {
  if (plausible_ptr(pv)) continue;
  }
    // 只从串首开始数                
-uint64_t cnt = 1, q = lo + off + i + 8, w;
-                while (cnt < 200000 && q + 8 <= hi) {
-                    if (q + 8 <= lo + off + n) memcpy(&w, g_pbuf + (size_t)(q - (lo + off)), 8);
-                    else if (!safe_read(q, &w, 8)) break;
-                    if (!plausible_ptr(w)) break;
-                    cnt++;
- q += 8;
-                }
+uint64_t cnt = 1, q = lo + off + i + 8, w; int nulls = 0;
+while (cnt < 250000 && q + 8 <= hi) {
+    if (q + 8 <= lo + off + n) memcpy(&w, g_pbuf + (size_t)(q - (lo + off)), 8);
+    else if (!safe_read(q, &w, 8)) break;
+    if (w == 0) { if (++nulls > 8) break; cnt++; q += 8; continue; }
+    if (!plausible_ptr(w)) break;
+    nulls = 0;
+    cnt++;
+    q += 8;
+}
+
                 if (cnt >= 256) {
    // 只有很长的串才验证：�?GNames 三万多项，且每一项都是名字条�?                    
 uint64_t okc = 0, tot = 0, q2 = lo + off + i, w2;
-                    for (uint64_t k = 0;
- k < cnt && tot < 32;
- k++, q2 += 8) {
-                        if (!safe_read(q2, &w2, 8)) break;
-                        tot++;
- if (is_name_entry(w2)) okc++;
-                    }
+                    for (uint64_t k = 0; k < cnt && tot < 64; k++, q2 += 8) {
+    if (!safe_read(q2, &w2, 8)) break;
+    if (!w2) continue;
+    tot++;
+    if (is_name_entry(w2)) okc++;
+}
+
+
                     if (tot >= 16 && okc * 4 >= tot * 3 && cnt > best_n) {
  best_n = cnt;
  best_at = lo + off + i;
@@ -1864,11 +1868,18 @@ static int cheat_scan(void) {
     snprintf(p, sizeof p, "%s/cheat.scan", g_dir);
     FILE *o = fopen(p, "w");
     if (!o) return 0;
+        uint64_t prev_at = g_names_at, prev_n = g_names_n;
     g_names_at = g_names_n = 0;
     cheat_log("扫描名字表…");
     find_array(o);
     fclose(o);
-    if (g_names_n < 256) { cheat_log("找不到名字表（%llu 项）", (unsigned long long)g_names_n); return 0; }
+        if (g_names_n < 256) {
+        cheat_log("找不到名字表（%llu 项）", (unsigned long long)g_names_n);
+        g_names_at = prev_at; g_names_n = prev_n;
+        return 0;
+    }
+    g_names_n = names_extend(g_names_at, g_names_n);
+
     uint64_t go = sym_at("GObjObjects", NULL, 0);
     if (!go) { cheat_log("找不到 GObjObjects"); return 0; }
     g_gobj_sym = go;
