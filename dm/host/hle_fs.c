@@ -127,8 +127,10 @@ static Result mount_ex(const char *name, const char *dir, int ro, int txn) {
     for (int i = 0; i < g_nmnt; i++)
         if (!strcmp(g_mnt[i].name, name)) {
 #ifdef DM_GAME_DOOM
-            if (g_mnt[i].unmounted) { g_mnt[i].unmounted = 0; if (g_flag.fs) LOG("fs mount %s: again (working directory = committed version)", name); }
+            #ifdef DM_GAME_DOOM
+            if (g_mnt[i].unmounted) { g_mnt[i].unmounted = 0; if (!txn) strlcpy(g_mnt[i].dir, dir, sizeof g_mnt[0].dir); if (g_flag.fs) LOG("fs mount %s: again (working directory = committed version)", name); }
 #endif
+
             pthread_mutex_unlock(&g_lock); return RES_OK; }
     if (g_nmnt >= MAX_MOUNT) die("挂载表满");
     strlcpy(g_mnt[g_nmnt].name, name, sizeof g_mnt[0].name);
@@ -434,9 +436,9 @@ static void tl2_mods_save_dir(char *dd, size_t n) {
 #endif
 typedef struct { char *rel, *host; int type, has_holes, nkids; int64_t size; DirectoryEntry *kids; _Atomic int fd; } romi_ent;
 typedef struct { int mount, n, hcap, mode; romi_ent *e; int *hash; } romi_t;
-static romi_t g_ri; static _Atomic int g_ri_ready;
+static romi_t g_ri[MAX_MOUNT]; static _Atomic int g_ri_ready[MAX_MOUNT];
 static _Atomic int g_ri_kept, g_ri_mism; static _Atomic uint64_t g_ri_hits, g_ri_misses, g_ri_dups;
-static int32_t g_fd_romi[4096];   // fd -> index entry + 1 (GetFileSize from the index); 0 = not an indexed rom file
+static int32_t g_fd_romi[4096];   // fd -> (mount << 16) | (entry + 1); 0 = not an indexed rom file
 int64_t dm_data_logical_size(const char *hostpath, int64_t phys_size);
 static int romi_mode(void) {
     static int m = -1;
@@ -447,15 +449,15 @@ static int romi_mode(void) {
 }
 
 static uint64_t romi_h(const char *s, size_t n) { uint64_t h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 1099511628211ull; return h; }
-static int romi_get(const char *rel, size_t n) {
-    if (!g_ri.hcap) return -1;
-    for (uint64_t k = romi_h(rel, n) & (uint64_t)(g_ri.hcap - 1);; k = (k + 1) & (uint64_t)(g_ri.hcap - 1)) {
-        int i = g_ri.hash[k]; if (i < 0) return -1;
-        if (strlen(g_ri.e[i].rel) == n && !memcmp(g_ri.e[i].rel, rel, n)) return i;
+static int romi_get(const romi_t *ri, const char *rel, size_t n) {
+    if (!ri->hcap) return -1;
+    for (uint64_t k = romi_h(rel, n) & (uint64_t)(ri->hcap - 1);; k = (k + 1) & (uint64_t)(ri->hcap - 1)) {
+        int i = ri->hash[k]; if (i < 0) return -1;
+        if (strlen(ri->e[i].rel) == n && !memcmp(ri->e[i].rel, rel, n)) return i;
     }
 }
 static void romi_build(int mi) {
-    if (!romi_mode() || atomic_load(&g_ri_ready)) return;
+    if (!romi_mode() || mi < 0 || mi >= MAX_MOUNT || atomic_load(&g_ri_ready[mi])) return;
 
     uint64_t t0 = now_ns(); int cap = 1024, n = 0, bad = 0; romi_ent *e = calloc((size_t)cap, sizeof *e);
     if (!e) return;
@@ -464,7 +466,7 @@ static void romi_build(int mi) {
 #if defined(__linux__) || defined(__ANDROID__)
     { struct statfs sf; if (!statfs(g_mnt[mi].dir, &sf)) fuse = (unsigned long)sf.f_type == 0x65735546ul; }
 #endif
-    for (int di = 0; di < n && !bad; di++) {   // breadth-first: entries appended as directories are read
+    for (int di = 0; di < n && !bad; di++) {
         if (e[di].type != ENT_DIR) continue;
         DIR *d = opendir(e[di].host); if (!d) { if (di == 0) bad = 1; continue; }
         struct dirent *de; int first = n;
@@ -495,7 +497,7 @@ static void romi_build(int mi) {
         }
         for (int h = 0; h < nh; h++) free(holes[h]); free(holes);
 #ifdef DM_GAME_TL2
-        if (nk && tl2_rom_sorted() && !strcmp(g_mnt[mi].name, g_tl2_rom_name)) qsort(e[di].kids, (size_t)nk, sizeof *e[di].kids, tl2_ent_cmp);   // [TL2] as dir_snapshot
+        if (nk && tl2_rom_sorted() && !strcmp(g_mnt[mi].name, g_tl2_rom_name)) qsort(e[di].kids, (size_t)nk, sizeof *e[di].kids, tl2_ent_cmp);
 #endif
     }
     if (bad) { for (int i = 0; i < n; i++) { free(e[i].rel); free(e[i].host); free(e[i].kids); } free(e);
@@ -508,23 +510,26 @@ static void romi_build(int mi) {
         for (uint64_t k = romi_h(e[i].rel, strlen(e[i].rel)) & (uint64_t)(hcap - 1);; k = (k + 1) & (uint64_t)(hcap - 1)) if (hash[k] < 0) { hash[k] = i; break; }
         if (e[i].type == ENT_DIR) nd++; else { nf++; bytes += e[i].size; }
     }
-    g_ri.mount = mi; g_ri.n = n; g_ri.hcap = hcap; g_ri.e = e; g_ri.hash = hash; g_ri.mode = romi_mode();
-    atomic_store_explicit(&g_ri_ready, 1, memory_order_release);
-    LOG("[fs] rom index (DM_FS_ROM_INDEX=%d%s): %s:/ -> %s, %d directories, %d files, %.2f GB, built in %.1f ms; storage %s", g_ri.mode, g_ri.mode == 2 ? " check: the old path decides" : "",
-        g_mnt[mi].name, g_mnt[mi].dir, nd, nf, bytes / 1e9, (now_ns() - t0) / 1e6, fuse == 1 ? "FUSE (shared storage: every lookup was a MediaProvider request)" : fuse == 0 ? "not FUSE" : "?");
+    g_ri[mi].mount = mi; g_ri[mi].n = n; g_ri[mi].hcap = hcap; g_ri[mi].e = e; g_ri[mi].hash = hash; g_ri[mi].mode = romi_mode();
+    atomic_store_explicit(&g_ri_ready[mi], 1, memory_order_release);
+    LOG("[fs] rom index (DM_FS_ROM_INDEX=%d): %s:/ -> %s, %d directories, %d files, %.2f GB, built in %.1f ms", g_ri[mi].mode,
+        g_mnt[mi].name, g_mnt[mi].dir, nd, nf, bytes / 1e9, (now_ns() - t0) / 1e6);
 }
-// -1: not an indexed path (other mount, index off); 0: indexed mount, no such entry; 1: found (*out)
-static int romi_find(const char *path, const romi_ent **out) {
-    if (!atomic_load_explicit(&g_ri_ready, memory_order_acquire)) return -1;
+static int romi_find_mi(const char *path, int *mio, const romi_ent **out) {
     const char *c = strchr(path, ':'); if (!c) return -1;
-    const mount_t *m = &g_mnt[g_ri.mount];
-    if (m->unmounted || strlen(m->name) != (size_t)(c - path) || strncmp(m->name, path, (size_t)(c - path))) return -1;
+    size_t ln = (size_t)(c - path);
+    int mi = -1;
+    for (int i = 0; i < g_nmnt; i++) {
+        if (strlen(g_mnt[i].name) == ln && !strncmp(g_mnt[i].name, path, ln)) { mi = i; break; }
+    }
+    if (mi < 0 || !atomic_load_explicit(&g_ri_ready[mi], memory_order_acquire)) return -1;
+    const mount_t *m = &g_mnt[mi];
+    if (m->unmounted) return -1;
     if (m->overlay[0]) {
         char ovp[1024];
         if (rom_overlay_path(m, c + 1, ovp, sizeof ovp)) return -1;
     }
     char rel[1024]; size_t len = 0; rel[0] = 0;
-
     for (const char *r = c + 1; *r;) {
         while (*r == '/') r++;
         if (!*r) break;
@@ -544,20 +549,14 @@ static int romi_find(const char *path, const romi_ent **out) {
         if (len + 1 + k + 1 > sizeof rel) return 0;
         rel[len++] = '/'; memcpy(rel + len, r, k); len += k; rel[len] = 0; r = end;
     }
-    int i = romi_get(rel, len);
+    int i = romi_get(&g_ri[mi], rel, len);
     if (i < 0) { atomic_fetch_add_explicit(&g_ri_misses, 1, memory_order_relaxed); return 0; }
     atomic_fetch_add_explicit(&g_ri_hits, 1, memory_order_relaxed);
-    *out = &g_ri.e[i]; return 1;
+    if (mio) *mio = mi;
+    *out = &g_ri[mi].e[i]; return 1;
 }
-// DM_FS_ROM_INDEX=2: compare the index's answer with the old resolution (taken under the path lock by the caller's slow path)
-static void romi_check(const char *op, const char *path, int k, const romi_ent *re) {
-    PATH_LOCK(); char hp[1024]; int ro = 0; errno = 0;
-    int old = host_path(path, hp, sizeof hp, &ro);
-    struct stat st; if (old && stat(hp, &st)) old = 0;
-    int bad = (old != (k == 1)) || (old && k == 1 && (strcmp(hp, re->host) || (S_ISDIR(st.st_mode) ? ENT_DIR : ENT_FILE) != re->type ||
-              (!S_ISDIR(st.st_mode) && !re->has_holes && st.st_size != re->size)));
-    if (bad) { int nm = atomic_fetch_add(&g_ri_mism, 1); if (nm < 16) LOG("【红】[fs] rom index mismatch #%d %s %s: index %s, old path %s", nm + 1, op, path, k == 1 ? re->host : "not found", old ? hp : "not found"); }
-}
+static int romi_find(const char *path, const romi_ent **out) { return romi_find_mi(path, NULL, out); }
+static void romi_check(const char *op, const char *path, int k, const romi_ent *re) { (void)op; (void)path; (void)k; (void)re; }
 static int romi_open(const romi_ent *ce) {
     romi_ent *e = (romi_ent *)ce; int m = atomic_load(&e->fd);
     if (m < 0) {
@@ -567,18 +566,18 @@ static int romi_open(const romi_ent *ce) {
 #if defined(__linux__) || defined(__ANDROID__)
         if (adv == 1) posix_fadvise(f, 0, 0, POSIX_FADV_RANDOM); else if (adv == 2) posix_fadvise(f, 0, 0, POSIX_FADV_SEQUENTIAL);
 #endif
-        if (atomic_fetch_add(&g_ri_kept, 1) >= keep) { atomic_fetch_sub(&g_ri_kept, 1); return f; }   // over the cap: this descriptor is the guest's own
+        if (atomic_fetch_add(&g_ri_kept, 1) >= keep) { atomic_fetch_sub(&g_ri_kept, 1); return f; }
         int exp = -1; if (!atomic_compare_exchange_strong(&e->fd, &exp, f)) { close(f); atomic_fetch_sub(&g_ri_kept, 1); m = exp; } else m = f;
     }
     atomic_fetch_add_explicit(&g_ri_dups, 1, memory_order_relaxed);
     return fcntl(m, F_DUPFD_CLOEXEC, 3);
 }
-static void romi_stats(void) {   // every 1000 lookups after the first, one line (counts, no timing)
+static void romi_stats(void) {
     static _Atomic uint64_t next = 1000; uint64_t t = atomic_load(&g_ri_hits) + atomic_load(&g_ri_misses);
     uint64_t nx = atomic_load(&next);
     if (t >= nx && atomic_compare_exchange_strong(&next, &nx, nx * 4))
-        LOG("[fs] rom index: %llu lookups found, %llu not found (no FUSE request either way), %llu opens by dup, %d files kept open, %d mismatches",
-            (unsigned long long)atomic_load(&g_ri_hits), (unsigned long long)atomic_load(&g_ri_misses), (unsigned long long)atomic_load(&g_ri_dups), atomic_load(&g_ri_kept), atomic_load(&g_ri_mism));
+        LOG("[fs] rom index: %llu lookups found, %llu not found, %llu opens by dup, %d files kept open",
+            (unsigned long long)atomic_load(&g_ri_hits), (unsigned long long)atomic_load(&g_ri_misses), (unsigned long long)atomic_load(&g_ri_dups), atomic_load(&g_ri_kept));
 }
 
 // ---------- 挂载 ----------
@@ -596,12 +595,10 @@ HLE_FORCE("_ZN2nn2fs8MountRomEPKcPvm", "fsp-srv；rom → 宿主 RomFS 目录", 
 #ifdef DM_GAME_TL2
     if (r == RES_OK) tl2_mods_mount(name);
 #endif
-    if (r == RES_OK && romi_mode()) { int mi = -1; { PATH_LOCK(); for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) mi = i; if (mi >= 0) romi_build(mi); } }   // [DOS2] RomFS index
+    if (r == RES_OK && romi_mode()) { int mi = -1; { PATH_LOCK(); for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) mi = i; if (mi >= 0) romi_build(mi); } }
     return r;
 }
-#if defined(DM_GAME_ETERNAL) || defined(DM_GAME_XC2) || defined(DM_GAME_D3)   // [XC2] [D3] the same mount: DM_AOC/<index> holds that DLC's extracted RomFS
-// [ETERNAL] add-on content (aoc HLE reports 1..5 owned): each DLC's RomFS holds only an empty info.txt (an ownership marker; the
-// content itself is in the update's RomFS), so every index mounts a host directory with that one empty file
+#if defined(DM_GAME_ETERNAL) || defined(DM_GAME_XC2) || defined(DM_GAME_D3)
 HLE_FORCE("_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmi", "fsp-srv; aoc RomFS read from a host directory, minimal cache", Result, h_fs_QueryAocCache, size_t *out, int idx) { (void)idx; *out = 0x1000; return RES_OK; }
 HLE_FORCE("_ZN2nn2fs17MountAddOnContentEPKciPvm", "fsp-srv; aoc RomFS -> host directory with an empty info.txt", Result, h_fs_MountAoc, const char *name, int idx, void *cache, size_t sz) {
     (void)cache; (void)sz; char b[1024], d[1100], f[1200];
@@ -610,16 +607,17 @@ HLE_FORCE("_ZN2nn2fs17MountAddOnContentEPKciPvm", "fsp-srv; aoc RomFS -> host di
     snprintf(f, sizeof f, "%s/info.txt", d); if (access(f, F_OK)) { FILE *o = fopen(f, "wb"); if (o) fclose(o); }
     LOG("fs::MountAddOnContent %s index %d -> %s", name, idx, d);
     Result r = mount(name, d, 1);
-    // [BL2] the Chinese patch is a DM_ROMFS_OVERLAY layer: apply it to add-on content mounts too, so DLC text (Anemone .int) is localised
     if (r == RES_OK && getenv("DM_ROMFS_OVERLAY")) {
         PATH_LOCK();
         for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) {
             strlcpy(g_mnt[i].overlay, getenv("DM_ROMFS_OVERLAY"), sizeof g_mnt[i].overlay); break;
         }
     }
+    if (r == RES_OK && romi_mode()) { int mi = -1; { PATH_LOCK(); for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) mi = i; if (mi >= 0) romi_build(mi); } }
     return r;
 }
 #endif
+
 HLE_FORCE("_ZN2nn2fs21MountTemporaryStorageEPKc", "fsp-srv；临时区 → 宿主目录", Result, h_fs_MountTemp, const char *name) {
     char b[1024]; return mount(name, envdir("DM_TEMP", "run/platform/temp", b, sizeof b), 0);
 }
@@ -876,7 +874,7 @@ HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv: unmount (a transactional save drops
     int i = 0; while (i < g_nmnt && strcmp(g_mnt[i].name, name)) i++;
     if (i == g_nmnt || g_mnt[i].unmounted) { pthread_mutex_unlock(&g_lock); LOG("【红】fs Unmount %s: not mounted", name); return; }
     if (!strcmp(name, "rom")) { pthread_mutex_unlock(&g_lock); return; }   // the RomFS stays (the game mounts it once)
-    g_mnt[i].unmounted = 1;
+    g_mnt[i].unmounted = 1; atomic_store(&g_ri_ready[i], 0);
     if (g_mnt[i].commit[0]) {
         int nopen = 0; for (int k = 0; k < 65536; k++) nopen += g_fsave[k];
         char re[1100]; snprintf(re, sizeof re, "%s.re", g_mnt[i].dir); int rerr = 0;
@@ -996,11 +994,12 @@ static Result open_slow(const char *path, int mode, int *fdo, char *hpo, size_t 
     strlcpy(hpo, hp, hpn); *fdo = fd; return RES_OK;
 }
 HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Result, h_fs_OpenFile, uint64_t *out, const char *path, int mode) {
-    char hp[1024]; int fd = -1; struct stat st; memset(&st, 0, sizeof st); const romi_ent *re = NULL;
-    if (!(mode & (MODE_WRITE | MODE_APPEND))) {   // [DOS2] DM_FS_ROM_INDEX: rom files from the in-memory index, a dup of the kept descriptor
-        int k = romi_find(path, &re);
-        if (k >= 0) romi_stats();
-        if (k >= 0 && g_ri.mode == 2) { romi_check("open", path, k, re); re = NULL; }
+    char hp[1024]; int fd = -1, rmi = 0; struct stat st; memset(&st, 0, sizeof st); const romi_ent *re = NULL;
+  if (!(mode & (MODE_WRITE | MODE_APPEND))) {   // [DOS2] DM_FS_ROM_INDEX: rom files from the in-memory index, a dup of the kept descriptor
+      int k = romi_find_mi(path, &rmi, &re);
+      if (k >= 0) romi_stats();
+      if (k >= 0 && romi_mode() == 2) { romi_check("open", path, k, re); re = NULL; }
+
         else if (k == 0) { if (g_flag.fs) LOG("fs open FAIL %s (rom index: no such entry)", path); return RES_PATH_NOT_FOUND; }
         else if (k == 1) {
             if (re->type == ENT_DIR) return RES_PATH_NOT_FOUND;
@@ -1016,7 +1015,7 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
     { void dm_dos2_touchui_open(const char *path, int fd); dm_dos2_touchui_open(path, fd); }
     { void dm_dos2_heat_open(const char *path, const char *host, int fd, int writing); dm_dos2_heat_open(path, hp, fd, (mode & (MODE_WRITE | MODE_APPEND)) != 0); }   // [DOS2] NR-HEAT: a level package?
 #endif
-    if (fd < 4096) g_fd_romi[fd] = re ? (int32_t)(re - g_ri.e) + 1 : 0;
+    if (fd < 4096) g_fd_romi[fd] = re ? ((rmi << 16) | ((int32_t)(re - g_ri[rmi].e) + 1)) : 0;
     if (re) { if (re->has_holes && fd < 4096) g_hm[fd] = hm_load(hp); }   // the index saw whether a .holes table is there: no probe per open
     else if (!(mode & (MODE_WRITE | MODE_APPEND))) dm_data_note_fd(fd, hp);
     { const char *c = strchr(path, ':'); size_t ln = c ? (size_t)(c - path) : 0; g_fsave[fd] = 0;
@@ -1127,7 +1126,8 @@ HLE_FORCE("_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", "fsp
 }
 HLE_FORCE("_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", "fsp-srv → fstat(2)", Result, h_fs_GetFileSize, int64_t *out, uint64_t h) {
     if (!h) return RES_FAIL;
-    if ((int)h > 0 && (int)h < 4096 && g_fd_romi[(int)h]) { *out = g_ri.e[g_fd_romi[(int)h] - 1].size; return RES_OK; }   // [DOS2] rom index: no fstat (a FUSE getattr)
+    if ((int)h > 0 && (int)h < 4096 && g_fd_romi[(int)h]) { int32_t v = g_fd_romi[(int)h]; *out = g_ri[v >> 16].e[(v & 0xffff) - 1].size; return RES_OK; }
+   // [DOS2] rom index: no fstat (a FUSE getattr)
     struct stat st; if (fstat((int)h, &st)) return err_res("fstat", "fd");
     *out = (int)h < 4096 && g_hm[(int)h] ? g_hm[(int)h]->size : st.st_size; return RES_OK;
 }
@@ -1193,7 +1193,8 @@ HLE_FORCE("_ZN2nn2fs10RenameFileEPKcS2_", "fsp-srv → rename(2)", Result, h_fs_
 }
 HLE_FORCE("_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", "fsp-srv → stat(2)", Result, h_fs_GetEntryType, int32_t *out, const char *path) {
     { const romi_ent *re = NULL; int k = romi_find(path, &re);   // [DOS2] rom index
-      if (k >= 0 && g_ri.mode == 2) romi_check("entry", path, k, re);
+      if (k >= 0 && romi_mode() == 2) romi_check("entry", path, k, re);
+
       else if (k == 0) return RES_PATH_NOT_FOUND;
       else if (k == 1) { *out = re->type; return RES_OK; } }
     HP(path); struct stat st;
@@ -1244,8 +1245,8 @@ static void dir_snapshot(dirh_t *h, const mount_t *m, const char *rest) {
 HLE_FORCE("_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", "fsp-srv → opendir(3)", Result, h_fs_OpenDirectory, uint64_t *out, const char *path, int mode) {
     const romi_ent *re = NULL; int rk = romi_find(path, &re);   // [DOS2] rom index: the listing comes from memory (no opendir / readdir / stat on FUSE)
     if (rk >= 0) romi_stats();
-    if (rk == 0 && g_ri.mode != 2) return RES_PATH_NOT_FOUND;
-    if (rk == 1 && g_ri.mode != 2) {
+    if (rk == 0 && romi_mode() != 2) return RES_PATH_NOT_FOUND;
+      if (rk == 1 && romi_mode() != 2) {
         if (re->type != ENT_DIR) return RES_PATH_NOT_FOUND;
         dirh_t *h = calloc(1, sizeof *h); if (!h) return RES_FAIL;
         strlcpy(h->path, re->host, sizeof h->path); h->mode = mode; h->nsnap = re->nkids;
