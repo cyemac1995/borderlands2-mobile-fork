@@ -188,6 +188,9 @@ static Result mount(const char *name, const char *dir, int ro) { return mount_ex
 #endif
 #endif
 static int guest_name(const char *parent, const char *physical, char *out, size_t n) {
+#ifdef __ANDROID__
+    if (!strncmp(parent, "/storage/", 9) || !strncmp(parent, "/sdcard/", 8)) { strlcpy(out, physical, n); return 1; }
+#endif
     char p[1280]; snprintf(p, sizeof p, "%s/%s", parent, physical);
     ssize_t k = fs_xattr_get(p, out, n - 1);
     if (k >= 0) { out[k] = 0; return 1; }
@@ -195,6 +198,7 @@ static int guest_name(const char *parent, const char *physical, char *out, size_
     if (errno != ENOATTR && errno != EOPNOTSUPP && errno != ENOTSUP) return 0;
     strlcpy(out, physical, n); return 1;
 }
+
 static int path_component(char *parent, size_t n, const char *name, int create) {
     DIR *d = opendir(parent); if (!d) return 0;
     struct dirent *e; char physical[0x301] = "", guest[0x301];
@@ -437,14 +441,11 @@ int64_t dm_data_logical_size(const char *hostpath, int64_t phys_size);
 static int romi_mode(void) {
     static int m = -1;
     if (m < 0) { const char *e = getenv("DM_FS_ROM_INDEX");
-#ifdef DM_GAME_DOS2
         m = e && *e ? atoi(e) : 1;
-#else
-        m = e && *e ? atoi(e) : 0;
-#endif
         if (m < 0 || m > 2) m = 0; }
     return m;
 }
+
 static uint64_t romi_h(const char *s, size_t n) { uint64_t h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 1099511628211ull; return h; }
 static int romi_get(const char *rel, size_t n) {
     if (!g_ri.hcap) return -1;
@@ -454,7 +455,8 @@ static int romi_get(const char *rel, size_t n) {
     }
 }
 static void romi_build(int mi) {
-    if (!romi_mode() || g_mnt[mi].overlay[0] || atomic_load(&g_ri_ready)) return;
+    if (!romi_mode() || atomic_load(&g_ri_ready)) return;
+
     uint64_t t0 = now_ns(); int cap = 1024, n = 0, bad = 0; romi_ent *e = calloc((size_t)cap, sizeof *e);
     if (!e) return;
     e[n].rel = strdup(""); e[n].host = strdup(g_mnt[mi].dir); e[n].type = ENT_DIR; atomic_init(&e[n].fd, -1); n++;
@@ -517,7 +519,12 @@ static int romi_find(const char *path, const romi_ent **out) {
     const char *c = strchr(path, ':'); if (!c) return -1;
     const mount_t *m = &g_mnt[g_ri.mount];
     if (m->unmounted || strlen(m->name) != (size_t)(c - path) || strncmp(m->name, path, (size_t)(c - path))) return -1;
+    if (m->overlay[0]) {
+        char ovp[1024];
+        if (rom_overlay_path(m, c + 1, ovp, sizeof ovp)) return -1;
+    }
     char rel[1024]; size_t len = 0; rel[0] = 0;
+
     for (const char *r = c + 1; *r;) {
         while (*r == '/') r++;
         if (!*r) break;
@@ -927,8 +934,10 @@ void dm_data_note_fd(int fd, const char *hostpath) {   // 打开资源档案后�
 }
 int64_t dm_data_logical_size(const char *hostpath, int64_t phys_size) {   // 列目录 / 取大小用：有区段表报原始大小 | For directory listing / size queries: report the original size when there is an extent table
     char hp2[1100]; if (snprintf(hp2, sizeof hp2, "%s.holes", hostpath) >= (int)sizeof hp2) return phys_size;
+    if (access(hp2, F_OK)) return phys_size;
     FILE *f = fopen(hp2, "r"); if (!f) return phys_size; long long size = -1; int ok = fscanf(f, "size %lld", &size) == 1; fclose(f); return ok && size >= 0 ? size : phys_size;
 }
+
 // [DOOM] DM_FS_STATS=1: every 5 s one line with the game's file reads in that window (count, MB, mean / max latency, reads
 // over 20 ms) -- is texture / level streaming waiting on storage (shared storage goes through Android's FUSE layer)?
 static ssize_t data_pread_inner(int fd, void *buf, size_t n, off_t off);
