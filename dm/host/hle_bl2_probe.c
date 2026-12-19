@@ -2100,7 +2100,8 @@ static void *thread_main(void *arg) {
         if (cheat_install_pe()) break;
         sleep(1);
     }
-    cheat_log("hook 状态：%d（1=装好，2=找不到 ProcessEvent 符号，3=改代码失败）", g_hook_status);
+        cheat_log("hook 状态：%d（1=装好，2=找不到 ProcessEvent 符号，3=改代码失败）", g_hook_status);
+    sleep(10);   // let UE3 finish booting to main menu before scanning GNames/GObjObjects
     for (;;) {
         if (__atomic_load_n(&g_rescan, __ATOMIC_ACQUIRE)) {   // 进图后名字表搬家：重扫一次
             __atomic_store_n(&g_rescan, 0, __ATOMIC_RELEASE);
@@ -2108,8 +2109,9 @@ static void *thread_main(void *arg) {
             cheat_scan();
         }
         if (__atomic_load_n(&g_cheat_state, __ATOMIC_RELAXED) == 0) {
-    if (!cheat_scan()) { sleep(5); continue; }
-}
+            if (!cheat_scan()) { sleep(10); continue; }
+        }
+
 
         if (trigger() && access(rq, R_OK) == 0) {
             sleep(1);
