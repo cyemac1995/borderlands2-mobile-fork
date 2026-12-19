@@ -127,7 +127,6 @@ static Result mount_ex(const char *name, const char *dir, int ro, int txn) {
     for (int i = 0; i < g_nmnt; i++)
         if (!strcmp(g_mnt[i].name, name)) {
 #ifdef DM_GAME_DOOM
-            #ifdef DM_GAME_DOOM
             if (g_mnt[i].unmounted) { g_mnt[i].unmounted = 0; if (!txn) strlcpy(g_mnt[i].dir, dir, sizeof g_mnt[0].dir); if (g_flag.fs) LOG("fs mount %s: again (working directory = committed version)", name); }
 #endif
 
