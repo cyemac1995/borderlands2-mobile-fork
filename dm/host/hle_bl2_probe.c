@@ -1827,12 +1827,17 @@ static void bl2_apply_direct_touch_look(void) {
     }
 }
 
-static void pe_hook(void *o, void *f, void *p, void *r) {
-    if (__atomic_load_n(&g_pending_on, __ATOMIC_RELAXED)) cheat_drain();
-    if (g_nminds) cheat_ai_tick();
-    g_pe_orig(o, f, p, r);
-    bl2_apply_direct_touch_look();
+static void pe_hook(void *obj, void *fn, void *parms, void *res) {
+    __atomic_fetch_add(&g_pe_hits, 1, __ATOMIC_RELAXED);
+    cheat_drain();
+    cheat_ai_tick();
+    if (g_pc_cls && obj && *(uint64_t *)((uintptr_t)obj + 0x50) == g_pc_cls) {
+        bl2_apply_direct_touch_look();
+    }
+    g_pe_orig(obj, fn, parms, res);
 }
+
+
 
 
 
