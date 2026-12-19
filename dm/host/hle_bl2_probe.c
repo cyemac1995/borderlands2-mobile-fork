@@ -1676,8 +1676,8 @@ __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
 
 static uint64_t g_last_rot_ns;
 
-static void bl2_apply_direct_touch_look(void) {
-    if (!g_pc_cls) return;
+static void bl2_apply_direct_touch_look(void *live_pc) {
+    if (!g_pc_cls || !live_pc) return;
     if (__atomic_load_n(&g_cheat_state, __ATOMIC_ACQUIRE) != 1) return;
 
     struct timespec ts;
@@ -1721,41 +1721,16 @@ static void bl2_apply_direct_touch_look(void) {
         return;
     }
 
-    int pc_valid = (g_pc_inst >= 0x1040000000ull && g_pc_inst < 0x1a00000000ull &&
-                    rd64(g_pc_inst + 0x50) == g_pc_cls);
-    if (!pc_valid) {
-        static uint64_t last_pc_scan_ms = 0;
-        uint64_t cur_ms = now_ns / 1000000ull;
-        if (cur_ms - last_pc_scan_ms < 500) return;
-        last_pc_scan_ms = cur_ms;
-
-        g_pc_inst = 0;
+        uintptr_t pc = (uintptr_t)live_pc;
+    if (pc < 0x1040000000ull || pc >= 0x1a00000000ull || rd64(pc + 0x40) == 0) return;
+    if (g_pc_inst != pc) {
+        g_pc_inst = pc;
         g_pitch_offs[0] = 0xa4; g_num_pitch = 1;
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
         g_mirrors_done  = 0;
-        if (g_gobj_sym) {
-            uint64_t data = rd64(g_gobj_sym);
-            int32_t num   = rd32(g_gobj_sym + 8);
-            if (data >= 0x1000000000ull && num > 0 && num < 500000) {
-                g_gobj_data = data;
-                g_gobj_num  = num;
-                uint64_t best_pc = 0;
-                for (int32_t i = g_gobj_num - 1; i >= 0; i--) {
-                    uint64_t o = rd64(g_gobj_data + (uint64_t)i * 8);
-                    if (o < 0x1040000000ull || o >= 0x1a00000000ull) continue;
-                    if (rd64(o + 0x50) != g_pc_cls) continue;
-                 uint64_t cam = (g_cam_off > 0) ? rd64(o + g_cam_off) : 0;
-                 if (cam >= 0x1040000000ull && cam < 0x1a00000000ull) { best_pc = o; break; }
-                 if (!best_pc && o != 0x108b000000ull && rd64(o + 0x40) != 0) best_pc = o;
-                }
-                if (best_pc) {
-                    g_pc_inst = best_pc;
-                    cheat_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
-                }
-            }
-        }
+        cheat_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
     }
-    if (!g_pc_inst) return;
+
 
     float live_fov = 85.0f;
     if (g_cam_off > 0) {
@@ -1832,8 +1807,8 @@ static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     cheat_drain();
     cheat_ai_tick();
     if (g_pc_cls && obj && *(uint64_t *)((uintptr_t)obj + 0x50) == g_pc_cls) {
-        bl2_apply_direct_touch_look();
-    }
+                bl2_apply_direct_touch_look(obj);
+}
     g_pe_orig(obj, fn, parms, res);
 }
 
