@@ -8108,9 +8108,8 @@ bool async_skippable(const std::vector<VkPipelineColorBlendAttachmentState> &att
     if(warm::async_mode>=2){
         const bool quad_single = async_draw_count<=6 && async_inst_count<=1;
         if(!ds.depthTestEnable && quad_single)return false;
-        if(!ds.depthWriteEnable && !att.empty() && att[0].blendEnable){
-            if(att[0].srcColorBlendFactor==VK_BLEND_FACTOR_ONE && att[0].dstColorBlendFactor==VK_BLEND_FACTOR_ONE && async_draw_count<=96 && async_inst_count<=1)return false;
-            if(quad_single)for(int st=0;st<5;st++)for(int s=0;s<32;s++)if(uint64_t h=state.tex[st][s]){int id=int(h&0xfffff);if(id){auto &tab=texture_pool_cache?*texture_pool_cache:legacy_textures;auto f=tab.find(id);if(f!=tab.end() && f->second.texture.d.format==0x35)return false;}}
+        if(!ds.depthWriteEnable && !att.empty() && att[0].blendEnable && quad_single){
+            for(int st=0;st<5;st++)for(int s=0;s<32;s++)if(uint64_t h=state.tex[st][s]){int id=int(h&0xfffff);if(id){auto &tab=texture_pool_cache?*texture_pool_cache:legacy_textures;auto f=tab.find(id);if(f!=tab.end() && f->second.texture.d.format==0x35)return false;}}
         }
         return true;
     }
