@@ -8102,17 +8102,19 @@ bool first_draw_covers(const Pass &p,int prim,int first,int count,const p_draw_i
 // a ONE / ZERO "blend" that overwrites is not one), no depth or stencil write, no storage buffer or image writes in any
 // stage, no capture running, and no samples counted once the game has recorded a samples-passed report. D2R counts samples
 // for every draw after its first counter reset but never reports them, so counting alone excluded every draw (fc46144).
-static thread_local uint32_t async_draw_count = 0;
+static thread_local uint32_t async_draw_count = 0, async_inst_count = 1;
 bool async_skippable(const std::vector<VkPipelineColorBlendAttachmentState> &att,const VkPipelineDepthStencilStateCreateInfo &ds){
     if(!warm::async_on || capture.active)return false;
     if(warm::async_mode>=2){
-        if(!ds.depthTestEnable)return false;
+        const bool quad_single = async_draw_count<=6 && async_inst_count<=1;
+        if(!ds.depthTestEnable && quad_single)return false;
         if(!ds.depthWriteEnable && !att.empty() && att[0].blendEnable){
-            if(att[0].srcColorBlendFactor==VK_BLEND_FACTOR_ONE && att[0].dstColorBlendFactor==VK_BLEND_FACTOR_ONE && async_draw_count<=96)return false;
-            if(async_draw_count<=6)for(int st=0;st<5;st++)for(int s=0;s<32;s++)if(uint64_t h=state.tex[st][s]){int id=int(h&0xfffff);if(id){auto &tab=texture_pool_cache?*texture_pool_cache:legacy_textures;auto f=tab.find(id);if(f!=tab.end() && f->second.texture.d.format==0x35)return false;}}
+            if(att[0].srcColorBlendFactor==VK_BLEND_FACTOR_ONE && att[0].dstColorBlendFactor==VK_BLEND_FACTOR_ONE && async_draw_count<=96 && async_inst_count<=1)return false;
+            if(quad_single)for(int st=0;st<5;st++)for(int s=0;s<32;s++)if(uint64_t h=state.tex[st][s]){int id=int(h&0xfffff);if(id){auto &tab=texture_pool_cache?*texture_pool_cache:legacy_textures;auto f=tab.find(id);if(f!=tab.end() && f->second.texture.d.format==0x35)return false;}}
         }
         return true;
     }
+
 
 
     if((state.count_samples && samples_report_seen) || nrocc::in_pair() || ds.depthWriteEnable)return false;
@@ -9710,8 +9712,9 @@ void execute(const uint8_t *pc,unsigned depth,uint64_t &budget){
         case OP_BIND_TEX:case OP_BIND_SAMP:case OP_BIND_IMG:exec_bind_handles(h.op,variable_payload<p_bind_handles>(p,n),n);break;
         case OP_STENCIL:{auto a=payload<p_stencil>(p,n);need(a.face>=0 && a.face<=3 && a.which>=0 && a.which<=2,"Invalid stencil state");for(unsigned i=0;i<2;i++)if(a.face&(1<<i)){if(a.which==0)state.stencil_compare[i]=a.value_mask;else if(a.which==1)state.stencil_write[i]=a.mask;else state.stencil_ref[i]=a.ref;}break;}
         case OP_POLY_OFFSET:{auto a=payload<p_poly_offset>(p,n);state.bias[0]=a.factor;state.bias[1]=a.units;state.bias[2]=a.clamp;break;}
-        case OP_DRAW:{auto a=payload<p_draw>(p,n);async_draw_count=uint32_t(a.count);if(nbdraw::pend)nbdraw::seen(a.prim,a.first,a.count,nullptr);if(__builtin_expect(nrdraw::ui_mode,0))nrdraw::ui_rec=true;draw(a.prim,a.first,a.count,nullptr);if(__builtin_expect(nrdraw::ui_mode,0))nrdraw::ui_end();break;}   // [DOS2] seen: DM_NB_OPS_CHECK (NB-10); ui_rec / ui_end: NR-12 DM_NR_UI
-case OP_DRAW_IDX:{auto a=payload<p_draw_idx>(p,n);async_draw_count=uint32_t(a.count);if(nbdraw::pend)nbdraw::seen(a.prim,0,a.count,&a);if(__builtin_expect(nrdraw::ui_mode,0))nrdraw::ui_rec=true;draw(a.prim,0,a.count,&a);if(__builtin_expect(nrdraw::ui_mode,0))nrdraw::ui_end();break;}   // [DOS2] seen: DM_NB_OPS_CHECK (NB-10); ui_rec / ui_end: NR-12 DM_NR_UI
+        case OP_DRAW:{auto a=payload<p_draw>(p,n);async_draw_count=uint32_t(a.count);async_inst_count=uint32_t(a.instances);if(nbdraw::pend)nbdraw::seen(a.prim,a.first,a.count,nullptr);if(__builtin_expect(nrdraw::ui_mode,0))nrdraw::ui_rec=true;draw(a.prim,a.first,a.count,nullptr);if(__builtin_expect(nrdraw::ui_mode,0))nrdraw::ui_end();break;}   // [DOS2] seen: DM_NB_OPS_CHECK (NB-10); ui_rec / ui_end: NR-12 DM_NR_UI
+case OP_DRAW_IDX:{auto a=payload<p_draw_idx>(p,n);async_draw_count=uint32_t(a.count);async_inst_count=uint32_t(a.instances);if(nbdraw::pend)nbdraw::seen(a.prim,0,a.count,&a);if(__builtin_expect(nrdraw::ui_mode,0))nrdraw::ui_rec=true;draw(a.prim,0,a.count,&a);if(__builtin_expect(nrdraw::ui_mode,0))nrdraw::ui_end();break;}   // [DOS2] seen: DM_NB_OPS_CHECK (NB-10); ui_rec / ui_end: NR-12 DM_NR_UI
+
 
         case OP_DISPATCH:dispatch(payload<p_dispatch>(p,n));break;
         // Commands ends the open pass and records a full barrier. The explicit barrier and finish() recorded the same barrier
