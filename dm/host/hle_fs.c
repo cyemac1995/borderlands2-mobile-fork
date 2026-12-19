@@ -455,6 +455,33 @@ static int romi_get(const romi_t *ri, const char *rel, size_t n) {
         if (strlen(ri->e[i].rel) == n && !memcmp(ri->e[i].rel, rel, n)) return i;
     }
 }
+static char **g_ovi_paths; static int g_ovi_n, g_ovi_cap; static _Atomic int g_ovi_ready;
+static void ovi_scan(const char *root, const char *rel) {
+    DIR *d = opendir(root); if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        char hp[1024], r2[1024];
+        snprintf(hp, sizeof hp, "%s/%s", root, de->d_name);
+        snprintf(r2, sizeof r2, "%s/%s", rel, de->d_name);
+        struct stat st; if (stat(hp, &st)) continue;
+        if (g_ovi_n == g_ovi_cap) { g_ovi_cap = g_ovi_cap ? g_ovi_cap * 2 : 256; g_ovi_paths = realloc(g_ovi_paths, (size_t)g_ovi_cap * sizeof *g_ovi_paths); }
+        g_ovi_paths[g_ovi_n++] = strdup(r2);
+        if (S_ISDIR(st.st_mode)) ovi_scan(hp, r2);
+    }
+    closedir(d);
+}
+static int ovi_has(const char *overlay, const char *rel) {
+    if (!atomic_load_explicit(&g_ovi_ready, memory_order_acquire)) {
+        char *roots = strdup(overlay), *save = NULL;
+        for (char *r = strtok_r(roots, ":", &save); r; r = strtok_r(NULL, ":", &save)) ovi_scan(r, "");
+        free(roots);
+        atomic_store_explicit(&g_ovi_ready, 1, memory_order_release);
+    }
+    for (int i = 0; i < g_ovi_n; i++) if (!strcasecmp(g_ovi_paths[i], rel)) return 1;
+    return 0;
+}
+
 static void romi_build(int mi) {
     if (!romi_mode() || mi < 0 || mi >= MAX_MOUNT || atomic_load(&g_ri_ready[mi])) return;
 
@@ -524,10 +551,7 @@ static int romi_find_mi(const char *path, int *mio, const romi_ent **out) {
     if (mi < 0 || !atomic_load_explicit(&g_ri_ready[mi], memory_order_acquire)) return -1;
     const mount_t *m = &g_mnt[mi];
     if (m->unmounted) return -1;
-    if (m->overlay[0]) {
-        char ovp[1024];
-        if (rom_overlay_path(m, c + 1, ovp, sizeof ovp)) return -1;
-    }
+
     char rel[1024]; size_t len = 0; rel[0] = 0;
     for (const char *r = c + 1; *r;) {
         while (*r == '/') r++;
@@ -545,9 +569,12 @@ static int romi_find_mi(const char *path, int *mio, const romi_ent **out) {
             return 0;
 #endif
         }
-        if (len + 1 + k + 1 > sizeof rel) return 0;
+                if (len + 1 + k + 1 > sizeof rel) return 0;
         rel[len++] = '/'; memcpy(rel + len, r, k); len += k; rel[len] = 0; r = end;
     }
+    if (m->overlay[0] && ovi_has(m->overlay, rel)) return -1;
+
+    if (m->overlay[0] && ovi_has(m->overlay, rel)) return -1;
     int i = romi_get(&g_ri[mi], rel, len);
     if (i < 0) { atomic_fetch_add_explicit(&g_ri_misses, 1, memory_order_relaxed); return 0; }
     atomic_fetch_add_explicit(&g_ri_hits, 1, memory_order_relaxed);
