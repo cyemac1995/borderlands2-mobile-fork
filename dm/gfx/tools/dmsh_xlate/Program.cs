@@ -1,21 +1,3 @@
-// Switch 原版着色器（Maxwell 机器码）→ SPIR-V（Ryujinx.Graphics.Shader 翻译器），供 B 路线离线出 metallib。
-// 与 Ryujinx.ShaderTools 的区别：翻译器的「查询」按真实情况作答，而不是一律缺省值——
-//   贴图类型 / 图像格式 / 顶点属性类型 / 片元输出类型 / 计算线程组大小取自作业文件（由映射表配对的 PC 反射给出，同槽号 = 同资源）；
-//   窗口原点左上、深度 0..1（游戏实测 nvnDeviceSetWindowOriginMode / SetDepthMode）。
-// 用法：dmsh_xlate <作业.json> <输出目录>
-//   作业：[{ "key", "stage": "vs|ps|cs", "code": 机器码文件（图形 = 0x50 字节 SPH + 指令，计算 = 指令），
-//            "tex": { "槽": "2d|2darray|cube|cubearray|3d|buffer|1d|1darray|2dms|2dmsarray", … }, "img": { "槽": { "type", "fmt" } },
-//            "attr": { "位置": "float|sint|uint" }, "fout": { "目标": "float|sint|uint" }, "local": [x, y, z] }]
-//   输出：<key>.spv 与 <key>.res.json（存储缓冲槽在 c0 的偏移等，贴图句柄 → 槽号的解码在出 metallib 的脚本里做）
-// Original Switch shaders (Maxwell machine code) → SPIR-V (the Ryujinx.Graphics.Shader translator), for route B's offline metallib build.
-// Difference from Ryujinx.ShaderTools: the translator's "queries" are answered truthfully rather than always with defaults -
-//   texture type / image format / vertex attribute type / fragment output type / compute thread group size come from the job file (given by the PC reflection paired via the mapping table; same slot number = same resource);
-//   window origin upper-left, depth 0..1 (measured from the game: nvnDeviceSetWindowOriginMode / SetDepthMode).
-// Usage: dmsh_xlate <job.json> <output dir>
-//   Job: [{ "key", "stage": "vs|ps|cs", "code": machine code file (graphics = 0x50-byte SPH + instructions, compute = instructions),
-//           "tex": { "slot": "2d|2darray|cube|cubearray|3d|buffer|1d|1darray|2dms|2dmsarray", ... }, "img": { "slot": { "type", "fmt" } },
-//           "attr": { "location": "float|sint|uint" }, "fout": { "target": "float|sint|uint" }, "local": [x, y, z] }]
-//   Output: <key>.spv and <key>.res.json (offsets of storage buffer slots in c0, etc.; decoding texture handle → slot number is done in the script that builds the metallib)
 using Ryujinx.Common.Memory;
 using Ryujinx.Graphics.Shader;
 using Ryujinx.Graphics.Shader.Translation;
@@ -36,8 +18,8 @@ static unsafe class SwshXlate
     sealed class Accessor : IGpuAccessor
     {
         readonly byte[] _code; readonly JsonObject _job; int _binding = 1; public readonly List<string> Notes = new();
-        readonly byte[] _c1;
-        public Accessor(byte[] code, byte[] c1, JsonObject job = null) { _code = code; _c1 = c1 ?? Array.Empty<byte>(); _job = job; }
+        readonly byte[] _c1; readonly int[] _texTargets;
+        public Accessor(byte[] code, byte[] c1, JsonObject job = null, int[] texTargets = null) { _code = code; _c1 = c1 ?? Array.Empty<byte>(); _job = job; _texTargets = texTargets; }
         public uint ConstantBuffer1Read(int offset) { if (offset >= 0 && offset + 4 <= _c1.Length) return BitConverter.ToUInt32(_c1, offset); Notes.Add($"c1 读越界 +{offset:X}"); return 0; }
         public SetBindingPair CreateConstantBufferBinding(int index) => new(0, _binding++);
         public SetBindingPair CreateImageBinding(int count, bool isBuffer) { int b = _binding; _binding += count; return new(0, b); }
@@ -55,9 +37,25 @@ static unsafe class SwshXlate
             int bytes = off0 * 4;
             return (cbufSlot < 0 || (cbufSlot & 0xffff) == 2) && bytes >= TexBase && bytes < SampBase && (bytes - TexBase) % 8 == 0 ? (bytes - TexBase) / 8 : -1;
         }
+        static SamplerType FromNvnTarget(int tgt) => tgt switch
+        {
+            0 => SamplerType.Texture1D,
+            1 or 7 => SamplerType.Texture2D,
+            2 => SamplerType.Texture3D,
+            3 => SamplerType.Texture1D | SamplerType.Array,
+            4 => SamplerType.Texture2D | SamplerType.Array,
+            5 => SamplerType.Texture2D | SamplerType.Multisample,
+            6 => SamplerType.Texture2D | SamplerType.Multisample | SamplerType.Array,
+            8 => SamplerType.TextureCube,
+            9 => SamplerType.TextureCube | SamplerType.Array,
+            10 => SamplerType.TextureBuffer,
+            _ => SamplerType.Texture2D,
+        };
         public SamplerType QuerySamplerType(int handle, int cbufSlot = -1)
         {
             int slot = TexSlot(handle, cbufSlot);
+            if (_texTargets != null && slot >= 0 && slot < _texTargets.Length && _texTargets[slot] >= 0)
+                return FromNvnTarget(_texTargets[slot]);
             string t = slot >= 0 ? Get("tex", slot) ?? Get("img", slot) : null;
             if (t == null) { Notes.Add($"贴图句柄 {handle:X}"); return SamplerType.Texture2D; }
             return t switch
@@ -191,7 +189,7 @@ static unsafe class SwshXlate
         bool hasGroupBi = false; foreach (uint b in new uint[] { 36, 37, 38, 39, 40, 41, 4416, 4417, 4418, 4419, 4420 }) if (builtins.Contains(b)) hasGroupBi = true;
         bool hasBallotBi = false; foreach (uint b in new uint[] { 4416, 4417, 4418, 4419, 4420 }) if (builtins.Contains(b)) hasBallotBi = true;
         bool hasDrawBi = builtins.Contains(4424) || builtins.Contains(4425) || builtins.Contains(4426);
-                var allowedCaps = new HashSet<uint> {
+        var allowedCaps = new HashSet<uint> {
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
             21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
             40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
@@ -384,13 +382,14 @@ static unsafe class SwshXlate
     }
 
     [UnmanagedCallersOnly(EntryPoint = "dm_xlate_shader")]
-    public static int TranslateLive(byte* codePtr, int codeLen, byte* ctlPtr, int ctlLen, int isBl2, byte** outPtr, int* outLen)
+    public static int TranslateLive(byte* codePtr, int codeLen, byte* ctlPtr, int ctlLen, int isBl2, int* texTargetsPtr, byte** outPtr, int* outLen)
     {
         if (codePtr == null || ctlPtr == null || codeLen < 0x38 || outPtr == null || outLen == null) return -1;
         try
         {
             byte[] codeFull = new Span<byte>(codePtr, codeLen).ToArray();
             byte[] ctl = new Span<byte>(ctlPtr, ctlLen).ToArray();
+            int[] texTargets = texTargetsPtr != null ? new Span<int>(texTargetsPtr, 128).ToArray() : null;
             bool isGfx = BinaryPrimitives.ReadUInt32LittleEndian(codeFull) == 0x12345678u;
             int stage = 5;
             if (isGfx)
@@ -412,7 +411,7 @@ static unsafe class SwshXlate
             }
             if (isGfx) code = code.AsSpan(0x30).ToArray();
 
-            var acc = new Accessor(code, c1);
+            var acc = new Accessor(code, c1, null, texTargets);
             var flags = stage == 5 ? TranslationFlags.Compute : 0;
             var ctx = Translator.CreateContext(0, acc, new TranslationOptions(TargetLanguage.Spirv, TargetApi.Vulkan, flags));
             ShaderProgram p = ctx.Translate();
