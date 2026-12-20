@@ -4835,40 +4835,92 @@ uint64_t crc(const uint8_t *b,size_t n){static uint32_t t[256];static std::once_
     uint32_t c=0xffffffffu;for(size_t i=0;i<n;i++)c=t[(c^b[i])&0xff]^(c>>8);return c^0xffffffffu;}   // zlib CRC-32 (xgs_pack.py)
 void open_once(){
     std::lock_guard<std::mutex> l(mu);if(mode>=0)return;const char *e=getenv("DM_GFX_SHADER_PACK");mode=e && *e?atoi(e):1;if(mode<0 || mode>2)mode=1;if(!mode || !cfg.shader_directory)return;
-    const std::string path=std::string(cfg.shader_directory)+"/shaders.xgspack";const uint64_t t0=timing_clock(); int f=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
- if(f<0){
-     DIR *d=opendir(cfg.shader_directory);std::vector<std::string> keys;
-     if(d){while(dirent *de=readdir(d)){std::string n=de->d_name;if(n.size()>4 && n.size()-4<32 && !n.compare(n.size()-4,4,".xgs"))keys.push_back(n.substr(0,n.size()-4));}closedir(d);}
-     if(keys.size()>=64){
-         std::sort(keys.begin(),keys.end());
-         std::string tmp=path+".tmp";FILE *out=fopen(tmp.c_str(),"wb");
-         if(out){
-             uint64_t off=(16+keys.size()*sizeof(Ent)+15)&~15ull;
-             std::vector<Ent> widx(keys.size());uint32_t hdr[4]={0x50534758u,1u,uint32_t(keys.size()),0u};
-             fwrite(hdr,4,4,out);fwrite(widx.data(),sizeof(Ent),widx.size(),out);
-             std::vector<uint8_t> buf;
-             for(size_t i=0;i<keys.size();i++){
-                 FILE *in=fopen((std::string(cfg.shader_directory)+"/"+keys[i]+".xgs").c_str(),"rb");
-                 if(!in)continue;fseek(in,0,SEEK_END);long sz=ftell(in);rewind(in);
-                 if(sz<=0 || sz>16*1024*1024){fclose(in);continue;}
-                 buf.resize(size_t(sz));if(fread(buf.data(),1,buf.size(),in)!=buf.size()){fclose(in);continue;}fclose(in);
-                 while(uint64_t(ftell(out))<off)fputc(0,out);
-                 memset(widx[i].key,0,32);memcpy(widx[i].key,keys[i].data(),keys[i].size());
-                 widx[i].off=off;widx[i].size=uint32_t(buf.size());widx[i].pad=0;widx[i].hash=crc(buf.data(),buf.size());
-                 fwrite(buf.data(),1,buf.size(),out);off=(off+buf.size()+15)&~15ull;
-             }
-             fseek(out,16,SEEK_SET);fwrite(widx.data(),sizeof(Ent),widx.size(),out);
-             fclose(out);rename(tmp.c_str(),path.c_str());
-             f=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
-         }
-     }
-     if(f<0){xbg_logf("NVN shader pack %s: none (bundles read one file each)",path.c_str());return;}
- }
-    struct stat st{};uint32_t h[4]={};bool ok=!fstat(f,&st) && pread(f,h,16,0)==16 && h[0]==0x50534758u && h[1]==1u && h[2]<(1u<<22);
-    std::vector<Ent> v;if(ok){v.resize(h[2]);ok=pread(f,v.data(),v.size()*sizeof(Ent),16)==ssize_t(v.size()*sizeof(Ent));}
+    const std::string path=std::string(cfg.shader_directory)+"/shaders.xgspack";const uint64_t t0=timing_clock();
+    int f=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
+    struct stat st{};uint32_t h[4]={};std::vector<Ent> v;
+    bool ok=f>=0 && !fstat(f,&st) && pread(f,h,16,0)==16 && h[0]==0x50534758u && h[1]==1u && h[2]<(1u<<22);
+    if(ok){v.resize(h[2]);ok=pread(f,v.data(),v.size()*sizeof(Ent),16)==ssize_t(v.size()*sizeof(Ent));}
     for(size_t i=0;ok && i<v.size();i++){ok=v[i].key[31]==0 && v[i].off>=16+v.size()*sizeof(Ent) && v[i].off+v[i].size<=uint64_t(st.st_size) && (!i || strcmp(v[i-1].key,v[i].key)<0);}
-    if(!ok){::close(f);xbg_logf("NVN shader pack %s is damaged or of another version: ignored (bundles read one file each)",path.c_str());return;}
-    fd=f;idx.swap(v);xbg_logf("NVN shader pack %s: %zu bundles, %.1f MB, index read in %.1f ms (DM_GFX_SHADER_PACK=%d%s)",path.c_str(),idx.size(),st.st_size/1048576.0,(timing_clock()-t0)/1e6,mode,mode==2?" check: files decide":"");}
+    if(f>=0 && !ok){::close(f);f=-1;v.clear();xbg_logf("NVN shader pack %s is damaged or of another version: rebuilding from loose .xgs if present",path.c_str());}
+
+    // Scan shader_directory for any new loose <key>.xgs files not yet in v
+    std::vector<std::string> loose;
+    if(DIR *d=opendir(cfg.shader_directory)){
+        while(dirent *de=readdir(d)){
+            std::string n=de->d_name;
+            if(n.size()>4 && n.size()-4<32 && !n.compare(n.size()-4,4,".xgs")){
+                std::string k=n.substr(0,n.size()-4);
+                auto it=std::lower_bound(v.begin(),v.end(),k,[](const Ent &a,const std::string &key){return strcmp(a.key,key.c_str())<0;});
+                if(it==v.end() || k!=it->key)loose.push_back(std::move(k));
+            }
+        }
+        closedir(d);
+    }
+    std::sort(loose.begin(),loose.end());
+    loose.erase(std::unique(loose.begin(),loose.end()),loose.end());
+
+    // Build initial pack (>= 64 loose .xgs) or merge newly added loose .xgs into existing pack
+    if((f<0 && loose.size()>=64) || (f>=0 && !loose.empty())){
+        struct Src{std::string key;int existing_idx;};
+        std::vector<Src> all;all.reserve(v.size()+loose.size());
+        for(size_t i=0;i<v.size();i++)all.push_back({v[i].key,int(i)});
+        for(const auto &k:loose)all.push_back({k,-1});
+        std::sort(all.begin(),all.end(),[](const Src &a,const Src &b){return a.key<b.key;});
+
+        std::string tmp=path+".tmp";FILE *out=fopen(tmp.c_str(),"wb");
+        if(out){
+            uint64_t off=(16+all.size()*sizeof(Ent)+15)&~15ull;
+            std::vector<Ent> widx;widx.reserve(all.size());
+            uint32_t hdr[4]={0x50534758u,1u,0u,0u};
+            fwrite(hdr,4,4,out);
+            std::vector<Ent> placeholder(all.size());
+            fwrite(placeholder.data(),sizeof(Ent),placeholder.size(),out);
+
+            std::vector<uint8_t> buf;std::vector<std::string> merged_loose;
+            for(size_t i=0;i<all.size();i++){
+                bool got=false;
+                if(all[i].existing_idx>=0){
+                    const Ent &old=v[size_t(all[i].existing_idx)];
+                    buf.resize(old.size);size_t rd=0;
+                    while(rd<buf.size()){ssize_t r=pread(f,buf.data()+rd,buf.size()-rd,off_t(old.off+rd));if(r<0 && errno==EINTR)continue;if(r<=0)break;rd+=size_t(r);}
+                    got=(rd==buf.size());
+                }else{
+                    std::string xp=std::string(cfg.shader_directory)+"/"+all[i].key+".xgs";
+                    if(FILE *in=fopen(xp.c_str(),"rb")){
+                        fseek(in,0,SEEK_END);long sz=ftell(in);rewind(in);
+                        if(sz>=32 && sz<=16*1024*1024){buf.resize(size_t(sz));got=(fread(buf.data(),1,buf.size(),in)==buf.size());}
+                        fclose(in);
+                        if(got)merged_loose.push_back(xp);
+                    }
+                }
+                if(!got)continue;
+                while(uint64_t(ftell(out))<off)fputc(0,out);
+                Ent ent{};memset(ent.key,0,32);memcpy(ent.key,all[i].key.data(),all[i].key.size());
+                ent.off=off;ent.size=uint32_t(buf.size());ent.pad=0;ent.hash=crc(buf.data(),buf.size());
+                if(fwrite(buf.data(),1,buf.size(),out)!=buf.size()){got=false;break;}
+                widx.push_back(ent);
+                off=(off+buf.size()+15)&~15ull;
+            }
+            hdr[2]=uint32_t(widx.size());
+            fseek(out,0,SEEK_SET);fwrite(hdr,4,4,out);
+            if(!widx.empty())fwrite(widx.data(),sizeof(Ent),widx.size(),out);
+            bool flushed=(fflush(out)==0);
+            if(fclose(out)==0 && flushed && !widx.empty() && rename(tmp.c_str(),path.c_str())==0){
+                if(f>=0)::close(f);
+                f=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
+                for(const auto &xp:merged_loose)unlink(xp.c_str());
+                v.swap(widx);
+                if(!merged_loose.empty())xbg_logf("NVN shader pack %s: merged %zu new .xgs shader(s) (total %zu)",path.c_str(),merged_loose.size(),v.size());
+            }else{
+                unlink(tmp.c_str());
+            }
+        }
+    }
+    if(f<0){xbg_logf("NVN shader pack %s: none (bundles read one file each)",path.c_str());return;}
+    fstat(f,&st);
+    fd=f;idx.swap(v);xbg_logf("NVN shader pack %s: %zu bundles, %.1f MB, index read in %.1f ms (DM_GFX_SHADER_PACK=%d%s)",path.c_str(),idx.size(),st.st_size/1048576.0,(timing_clock()-t0)/1e6,mode,mode==2?" check: files decide":"");
+}
+
 // The bundle's bytes from the pack; false = not in the pack (or the pack is off / damaged at this blob).
 bool get(const std::string &key,std::vector<uint8_t> &out){
     open_once();if(fd<0)return false;
@@ -5128,6 +5180,39 @@ VkResult bundle_module(const std::vector<uint32_t> &w,VkShaderModule *m,const st
 namespace nrmat{void note(Shader &p,const std::vector<uint32_t> &words,const uint8_t *raw,size_t raw_n);}   // [DOS2] NR-33B (xbg_nr_mat.inc)
 namespace nrsurf{void note(Shader &p,const uint8_t *bundle,size_t bundle_n,const uint8_t *raw,size_t raw_n);}   // [DOS2] NR-33C (xbg_nr_surf.inc)
 #endif
+static bool live_xlate_bundle(const std::string &key,const void *control,const void *code,std::vector<uint8_t> &out){
+    if(!control || !code)return false;
+    static const int enabled=[]{const char *e=getenv("DM_GFX_LIVE_XLATE");return e && *e?atoi(e)!=0:1;}();
+    if(!enabled)return false;
+    typedef int (*xlate_fn)(const uint8_t*,int,const uint8_t*,int,int,uint8_t**,int*);
+    typedef void (*free_fn)(uint8_t*);
+    static xlate_fn fn_xlate=nullptr;static free_fn fn_free=nullptr;static bool tried=false;
+    if(!tried){tried=true;void *h=dlopen("libdmsh_xlate.so",RTLD_NOW|RTLD_LOCAL);
+        if(h){fn_xlate=reinterpret_cast<xlate_fn>(dlsym(h,"dm_xlate_shader"));fn_free=reinterpret_cast<free_fn>(dlsym(h,"dm_xlate_free"));}
+        xbg_logf("NVN live shader translator libdmsh_xlate.so=%s",fn_xlate && fn_free?"ready":"unavailable");}
+    if(!fn_xlate || !fn_free)return false;
+    const uint8_t *ct=static_cast<const uint8_t*>(control),*cd=static_cast<const uint8_t*>(code);
+    uint32_t nc=0;memcpy(&nc,ct+0x704,4);
+    const bool gfx=nc>=4 && cd[0]==0x78 && cd[1]==0x56 && cd[2]==0x34 && cd[3]==0x12;
+    const int nctl=gfx?0x880:0xe48;
+    if(!nc || nc>=(1u<<24))return false;
+    uint8_t *xgs=nullptr;int xgs_len=0;
+#ifdef DM_GAME_BL2
+    const int is_bl2=1;
+#else
+    const int is_bl2=0;
+#endif
+    const uint64_t t0=timing_clock();
+    int rc=fn_xlate(cd,int(nc),ct,nctl,is_bl2,&xgs,&xgs_len);
+    if(rc!=0 || !xgs || xgs_len<32){if(xgs)fn_free(xgs);xbg_logf("NVN live xlate %s failed rc=%d",key.c_str(),rc);return false;}
+    out.assign(xgs,xgs+xgs_len);fn_free(xgs);
+    // Save <key>.xgs atomically so xpack::open_once() merges it into shaders.xgspack on next boot
+    std::string final_p=std::string(cfg.shader_directory)+"/"+key+".xgs",tmp_p=final_p+".tmp";
+    if(FILE *f=fopen(tmp_p.c_str(),"wb")){if(fwrite(out.data(),1,out.size(),f)==out.size() && fclose(f)==0)rename(tmp_p.c_str(),final_p.c_str());else{fclose(f);unlink(tmp_p.c_str());}}
+    xbg_logf("NVN live xlate %s -> .xgs (%zu bytes) in %.1f ms (saved to %s)",key.c_str(),out.size(),(timing_clock()-t0)/1e6,final_p.c_str());
+    return true;
+}
+
 Shader *load_shader_key(const std::string &key,const void *control,const void *code);
 Shader *load_shader(const void *control,const void *code=nullptr){
 #if defined(DM_GAME_XC2) || defined(DM_GAME_D3)
@@ -5138,11 +5223,14 @@ Shader *load_shader(const void *control,const void *code=nullptr){
 #endif
     return load_shader_key(key,control,code);}
 // [DOS2] NB-18b-4b: a shader by key; the fused XGF1 bundles (keys "F1.<host key>", xbg_nb_post.inc) come from nbpost::read_bundle.
+
 Shader *load_shader_key(const std::string &key,const void *control,const void *code){
     (void)control;(void)code;
     auto found=shaders.find(key);if(found!=shaders.end())return found->second.get();
     const uint64_t load_t0=timing_clock();
-    std::string path=std::string(cfg.shader_directory)+"/"+key+".xgs";std::vector<uint8_t> bytes;bool from_pack=false;const bool have=nbpost::fused_key(key)?nbpost::read_bundle(key,bytes):xpack::read(key,bytes,from_pack);xpack::stats();(void)from_pack;
+    std::string path=std::string(cfg.shader_directory)+"/"+key+".xgs";std::vector<uint8_t> bytes;bool from_pack=false;bool have=nbpost::fused_key(key)?nbpost::read_bundle(key,bytes):xpack::read(key,bytes,from_pack);xpack::stats();(void)from_pack;
+    if(!have && live_xlate_bundle(key,control,code,bytes))have=true;
+
 #if defined(DM_GAME_ETERNAL) || defined(DM_GAME_XC2) || defined(DM_GAME_D3)
     // [ETERNAL] bring-up while the shader translation is incomplete: a missing bundle is logged once and its program marked
     // incomplete; draws / dispatches with it are skipped (missing_program_skips) instead of aborting.
