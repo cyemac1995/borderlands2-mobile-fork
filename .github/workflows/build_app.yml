@@ -128,6 +128,7 @@ jobs:
           dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj \
             -c Release -r linux-bionic-arm64 \
             -p:CppCompilerAndLinker="$CC_WRAP" \
+            -p:ObjCopyName="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objcopy" \
             -p:StripSymbols=true \
             -o "$PWD/ci-xlate"
           cp "$PWD/ci-xlate/dmsh_xlate.so" dm/android/app/src/main/jniLibs/arm64-v8a/libdmsh_xlate.so
