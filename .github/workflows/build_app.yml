@@ -109,6 +109,29 @@ jobs:
         with:
           name: debug-keystore-b64
           path: keystore-b64.txt
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build live shader translator (libdmsh_xlate.so)
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          NDK="$SDK/ndk/29.0.14206865"
+          CC_WRAP="$PWD/ci-gen/ndk-clang.sh"
+          cat > "$CC_WRAP" <<EOF
+          #!/usr/bin/env bash
+          exec "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" "\$@"
+          EOF
+          chmod +x "$CC_WRAP"
+          mkdir -p dm/android/app/src/main/jniLibs/arm64-v8a
+          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj \
+            -c Release -r linux-bionic-arm64 \
+            -p:PublishAot=true -p:NativeLib=Shared \
+            -p:CppCompilerAndLinker="$CC_WRAP" \
+            -p:StripSymbols=true \
+            -o "$PWD/ci-xlate"
+          cp "$PWD/ci-xlate/dmsh_xlate.so" dm/android/app/src/main/jniLibs/arm64-v8a/libdmsh_xlate.so
+          ls -lh dm/android/app/src/main/jniLibs/arm64-v8a/libdmsh_xlate.so
 
       - name: Build debug APK
         run: |
