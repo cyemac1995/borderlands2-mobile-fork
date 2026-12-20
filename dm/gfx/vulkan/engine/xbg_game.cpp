@@ -5184,7 +5184,7 @@ static bool live_xlate_bundle(const std::string &key,const void *control,const v
     if(!control || !code)return false;
     static const int enabled=[]{const char *e=getenv("DM_GFX_LIVE_XLATE");return e && *e?atoi(e)!=0:1;}();
     if(!enabled)return false;
-    typedef int (*xlate_fn)(const uint8_t*,int,const uint8_t*,int,int,uint8_t**,int*);
+    typedef int (*xlate_fn)(const uint8_t*,int,const uint8_t*,int,int,const int32_t*,uint8_t**,int*);
     typedef void (*free_fn)(uint8_t*);
     static xlate_fn fn_xlate=nullptr;static free_fn fn_free=nullptr;static bool tried=false;
     if(!tried){tried=true;void *h=dlopen("libdmsh_xlate.so",RTLD_NOW|RTLD_LOCAL);
@@ -5196,6 +5196,13 @@ static bool live_xlate_bundle(const std::string &key,const void *control,const v
     const bool gfx=nc>=4 && cd[0]==0x78 && cd[1]==0x56 && cd[2]==0x34 && cd[3]==0x12;
     const int nctl=gfx?0x880:0xe48;
     if(!nc || nc>=(1u<<24))return false;
+    int st=5;
+    if(gfx){if(nc<0x50)return false;uint32_t sph0=0;memcpy(&sph0,cd+0x30,4);int s=int((sph0>>10)&0xf);st=s==0||s==1?0:s==2?1:s==3?2:s==4?3:s==5?4:-1;if(st<0)return false;}
+    const unsigned ns=nvn_stage[st];
+    int32_t tex_targets[128];for(int i=0;i<128;i++)tex_targets[i]=-1;
+    const auto *ttab=texture_pool_cache?texture_pool_cache:&legacy_textures;
+    for(int i=0;i<128;i++){uint64_t h=state.tex[ns][i];int id=int(h&0xfffff);if(!id)continue;
+        auto it=ttab->find(id);if(it!=ttab->end()){const auto &r=it->second;tex_targets[i]=r.has_view&&r.view.set_target?r.view.target:r.texture.d.target;}}
     uint8_t *xgs=nullptr;int xgs_len=0;
 #ifdef DM_GAME_BL2
     const int is_bl2=1;
@@ -5203,15 +5210,15 @@ static bool live_xlate_bundle(const std::string &key,const void *control,const v
     const int is_bl2=0;
 #endif
     const uint64_t t0=timing_clock();
-    int rc=fn_xlate(cd,int(nc),ct,nctl,is_bl2,&xgs,&xgs_len);
+    int rc=fn_xlate(cd,int(nc),ct,nctl,is_bl2,tex_targets,&xgs,&xgs_len);
     if(rc!=0 || !xgs || xgs_len<32){if(xgs)fn_free(xgs);xbg_logf("NVN live xlate %s failed rc=%d",key.c_str(),rc);return false;}
     out.assign(xgs,xgs+xgs_len);fn_free(xgs);
-    // Save <key>.xgs atomically so xpack::open_once() merges it into shaders.xgspack on next boot
     std::string final_p=std::string(cfg.shader_directory)+"/"+key+".xgs",tmp_p=final_p+".tmp";
     if(FILE *f=fopen(tmp_p.c_str(),"wb")){if(fwrite(out.data(),1,out.size(),f)==out.size() && fclose(f)==0)rename(tmp_p.c_str(),final_p.c_str());else{fclose(f);unlink(tmp_p.c_str());}}
     xbg_logf("NVN live xlate %s -> .xgs (%zu bytes) in %.1f ms (saved to %s)",key.c_str(),out.size(),(timing_clock()-t0)/1e6,final_p.c_str());
     return true;
 }
+
 
 Shader *load_shader_key(const std::string &key,const void *control,const void *code);
 Shader *load_shader(const void *control,const void *code=nullptr){
