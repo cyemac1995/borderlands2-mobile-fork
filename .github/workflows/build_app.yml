@@ -127,7 +127,6 @@ jobs:
           mkdir -p dm/android/app/src/main/jniLibs/arm64-v8a
           dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj \
             -c Release -r linux-bionic-arm64 \
-            -p:PublishAot=true -p:NativeLib=Shared \
             -p:CppCompilerAndLinker="$CC_WRAP" \
             -p:StripSymbols=true \
             -o "$PWD/ci-xlate"
