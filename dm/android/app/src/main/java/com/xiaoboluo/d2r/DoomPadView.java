@@ -117,7 +117,7 @@ public class DoomPadView extends View implements FrontMenu.Pad, PadSurface.Paint
     private int lookTakenLog = -1, lookTakenLogs;   // the last path touch look took (1 host gyro, 0 stick), logged on a change
     private long lookNanos;
     private float opacity = 1, sizeK = 1; private boolean shown = true, lookOn = true, autoAdsFire = true;
-	private long zrDownAt, sniperReleaseUntil;
+	private long zrDownAt, zlDownAt, sniperReleaseUntil;
     private boolean sniperWasZoomed;
     private boolean autoSprintLock = true, sprintLocked = false, sprintHover = false;
     private long sprintPulseUntil = 0;
@@ -676,8 +676,14 @@ private final Runnable fpsTick = new Runnable() {
             if (c.combo != null) for (int kk : c.combo) want.add(kk);   // 组合键：和这个按钮的键一起按
         }
 		
-		long nowMs = SystemClock.uptimeMillis();
+				long nowMs = SystemClock.uptimeMillis();
 boolean zrHeld = want.contains(KeyEvent.KEYCODE_CTRL_LEFT);
+boolean manualZlHeld = want.contains(KeyEvent.KEYCODE_SHIFT_LEFT);
+if (manualZlHeld) {
+    if (zlDownAt == 0) zlDownAt = nowMs;
+} else {
+    zlDownAt = 0;
+}
 if (autoAdsFire) {
     if (zrHeld) {
         if (zrDownAt == 0) zrDownAt = nowMs;
@@ -687,8 +693,8 @@ if (autoAdsFire) {
         if (sniper) {
             want.remove(KeyEvent.KEYCODE_CTRL_LEFT); // Hold fire until release on sniper rifles!
             sniperWasZoomed = true;
-        } else if (nowMs - zrDownAt < 140) {
-            want.remove(KeyEvent.KEYCODE_CTRL_LEFT); // Wait 140ms for ADS scope-in before shooting
+        } else if (zlDownAt == 0 && nowMs - zrDownAt < 140) {
+            want.remove(KeyEvent.KEYCODE_CTRL_LEFT); // Wait 140ms only when shooting from hip
             postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 145);
         }
     } else {
@@ -704,6 +710,7 @@ if (autoAdsFire) {
         want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
     }
 }
+
 
               if (SystemClock.uptimeMillis() < sprintPulseUntil) want.add(KeyEvent.KEYCODE_BUTTON_THUMBL);
    // [BL2] L3 锁定 = 一直按住
