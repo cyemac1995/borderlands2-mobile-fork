@@ -6103,7 +6103,8 @@ VkSampler sampler_slow(const samp_par &p,Image &im,VkFormat viewed,bool integer_
     VkSamplerCustomBorderColorCreateInfoEXT cb{VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
     {const float *b=p.border;const bool border_wrap=p.ws==5 || p.wt==5 || p.wr==5;
      const bool canon=(b[0]==0&&b[1]==0&&b[2]==0&&(b[3]==0||b[3]==1)) || (b[0]==1&&b[1]==1&&b[2]==1&&b[3]==1);
-     if(border_wrap && !canon && &dm_vk_custom_border && dm_vk_custom_border){memcpy(cb.customBorderColor.float32,b,16);cb.format=VK_FORMAT_UNDEFINED;
+     if(border_wrap && !canon && &dm_vk_custom_border && dm_vk_custom_border && xbg_env_or(getenv("DM_GFX_CUSTOM_BORDER"),!xbg_adreno_8xx(properties.vendorID,properties.deviceName)))
+{memcpy(cb.customBorderColor.float32,b,16);cb.format=VK_FORMAT_UNDEFINED;
          s.borderColor=integer_border?VK_BORDER_COLOR_INT_CUSTOM_EXT:VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;s.pNext=&cb;}}
 #endif
     // Min / max reduction (NVN SamplerBuilderSetReductionFilter): needs samplerFilterMinmax and the view format's MINMAX feature, else average (logged once)
