@@ -191,6 +191,12 @@ static unsafe class SwshXlate
         bool hasGroupBi = false; foreach (uint b in new uint[] { 36, 37, 38, 39, 40, 41, 4416, 4417, 4418, 4419, 4420 }) if (builtins.Contains(b)) hasGroupBi = true;
         bool hasBallotBi = false; foreach (uint b in new uint[] { 4416, 4417, 4418, 4419, 4420 }) if (builtins.Contains(b)) hasBallotBi = true;
         bool hasDrawBi = builtins.Contains(4424) || builtins.Contains(4425) || builtins.Contains(4426);
+                var allowedCaps = new HashSet<uint> {
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+            21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
+            40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
+            61, 62, 63, 64, 65, 66, 67, 68, 4423, 4427, 4433, 4434, 4439, 4445
+        };
         var drop = new HashSet<uint>();
         void CheckDrop(uint cap, bool needed) { if (caps.Contains(cap) && !needed) drop.Add(cap); }
         CheckDrop(10, fw.Contains(64)); CheckDrop(9, fw.Contains(16));
@@ -203,6 +209,8 @@ static unsafe class SwshXlate
         CheckDrop(66, ops.Contains(347) || ops.Contains(348));
         CheckDrop(68, ops.Contains(365) || ops.Contains(366));
         CheckDrop(4427, hasDrawBi);
+        foreach (uint c in caps) if (!allowedCaps.Contains(c)) drop.Add(c);
+        bool dropStencilExport = drop.Contains(5378);
         var trimmed = new List<uint>(w.Count);
         for (int k = 0; k < 5; k++) trimmed.Add(w[k]);
         for (int i = 5; i < w.Count;)
@@ -211,9 +219,11 @@ static unsafe class SwshXlate
             if (wc == 0) break;
             if (op == 17 && wc >= 2 && drop.Contains(w[i + 1])) { i += (int)wc; continue; }
             if (op == 10) { i += (int)wc; continue; } // Strip all OpExtension declarations (not allowed by engine)
+            if (dropStencilExport && op == 71 && wc >= 4 && w[i + 2] == 11 && w[i + 3] == 5014) { i += (int)wc; continue; }
             for (int k = 0; k < wc; k++) trimmed.Add(w[i + k]);
             i += (int)wc;
         }
+
         // 4. Inject StorageImageRead/WriteWithoutFormat (55/56) when Format=Unknown (0) is read/written
         var fmtMap = new Dictionary<uint, uint>(); var tyMap = new Dictionary<uint, uint>(); var haveCaps = new HashSet<uint>(); var addCaps = new List<uint>();
         for (int i = 5; i < trimmed.Count;)
