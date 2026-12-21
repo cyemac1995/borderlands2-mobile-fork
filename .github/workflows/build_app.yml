@@ -21,6 +21,66 @@ jobs:
           if [ -d dm/third_party/libadrenotools/lib/linkernsbypass ]; then
             git -C dm/third_party/libadrenotools/lib/linkernsbypass fetch origin main
             git -C dm/third_party/libadrenotools/lib/linkernsbypass checkout aa39758 || git -C dm/third_party/libadrenotools/lib/linkernsbypass checkout origin/main
+            python3 - <<'PY'
+          import pathlib, sys
+
+          target = pathlib.Path("dm/third_party/libadrenotools/lib/linkernsbypass/android_linker_ns.cpp")
+          src = target.read_text(encoding="utf-8")
+
+          marker = "__attribute__((constructor)) static void resolve_linker_symbols()"
+          idx = src.find(marker)
+          if idx == -1:
+              print("ERROR: resolve_linker_symbols() not found!", file=sys.stderr)
+              sys.exit(1)
+
+          new_resolver = '''__attribute__((constructor)) static void resolve_linker_symbols() {
+              if (android_get_device_api_level() < 28)
+                  return;
+
+              // On Android 10-17+, linker64 / ld-android.so / libdl_android.so export the __loader_* symbols directly.
+              // Avoids mprotect(PROT_WRITE|PROT_EXEC) (blocked by SELinux W^X on Android 17) and BL-walking (broken by PAC/BTI).
+              void *ldHandle = dlopen("ld-android.so", RTLD_LAZY | RTLD_LOCAL);
+              void *libdlAndroidHandle = dlopen("libdl_android.so", RTLD_LAZY | RTLD_LOCAL);
+
+              auto sym_lookup = [&](const char *name) -> void * {
+                  void *p = nullptr;
+                  if (libdlAndroidHandle) p = dlsym(libdlAndroidHandle, name);
+                  if (!p && ldHandle) p = dlsym(ldHandle, name);
+                  if (!p) p = dlsym(RTLD_DEFAULT, name);
+                  return p;
+              };
+
+              android_link_namespaces_all_libs = reinterpret_cast<android_link_namespaces_all_libs_t>(
+                  sym_lookup("__loader_android_link_namespaces_all_libs"));
+              if (!android_link_namespaces_all_libs)
+                  return;
+
+              android_link_namespaces = reinterpret_cast<android_link_namespaces_t>(
+                  sym_lookup("__loader_android_link_namespaces"));
+              if (!android_link_namespaces)
+                  return;
+
+              loader_android_create_namespace = reinterpret_cast<loader_android_create_namespace_t>(
+                  sym_lookup("__loader_android_create_namespace"));
+              if (!loader_android_create_namespace)
+                  return;
+
+              android_get_exported_namespace = reinterpret_cast<android_get_exported_namespace_t>(
+                  sym_lookup("__loader_android_get_exported_namespace"));
+              if (!android_get_exported_namespace) {
+                  android_get_exported_namespace = reinterpret_cast<android_get_exported_namespace_t>(
+                      sym_lookup("android_get_exported_namespace"));
+              }
+              if (!android_get_exported_namespace)
+                  return;
+
+              lib_loaded = true;
+          }
+          '''
+
+          target.write_text(src[:idx] + new_resolver, encoding="utf-8")
+          print("Successfully patched resolve_linker_symbols() in android_linker_ns.cpp for Android 17!")
+          PY
           fi
 
       - uses: actions/setup-java@v4
