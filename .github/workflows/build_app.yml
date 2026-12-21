@@ -16,6 +16,13 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Update liblinkernsbypass for Android 16/17
+        run: |
+          if [ -d dm/third_party/libadrenotools/lib/linkernsbypass ]; then
+            git -C dm/third_party/libadrenotools/lib/linkernsbypass fetch origin main
+            git -C dm/third_party/libadrenotools/lib/linkernsbypass checkout aa39758 || git -C dm/third_party/libadrenotools/lib/linkernsbypass checkout origin/main
+          fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
