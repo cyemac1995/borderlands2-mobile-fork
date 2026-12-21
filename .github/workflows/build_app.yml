@@ -16,12 +16,12 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Patch liblinkernsbypass & vk_driver.c for Android 17
+      - name: Patch liblinkernsbypass, vk_driver.c & AndroidManifest.xml for Android 17
         run: |
           python3 - <<'PY'
           import pathlib, sys
 
-          # 1. Find android_linker_ns.cpp anywhere in the repo
+          # 1. Patch android_linker_ns.cpp for Android 17 linker64 symbols
           ns_files = list(pathlib.Path(".").rglob("android_linker_ns.cpp"))
           if not ns_files:
               print("ERROR: android_linker_ns.cpp not found anywhere in repo!", file=sys.stderr)
@@ -312,8 +312,16 @@ jobs:
               vsrc = vsrc.replace('if (!took && ((direct && *direct == \'1\') || !lib) && strcmp(reason, "no-gpu") && !wrong)',
                                   'if (!took && (direct && *direct == \'1\') && strcmp(reason, "no-gpu") && !wrong)')
               vk.write_text(vsrc, encoding="utf-8")
+
+          # 3. Enable extractNativeLibs in AndroidManifest.xml so hook .so files unpack to nativeLibraryDir
+          manifest = pathlib.Path("dm/android/app/src/main/AndroidManifest.xml")
+          if manifest.exists():
+              mtxt = manifest.read_text(encoding="utf-8")
+              if "android:extractNativeLibs" not in mtxt:
+                  mtxt = mtxt.replace("<application", '<application\n        android:extractNativeLibs="true"', 1)
+                  manifest.write_text(mtxt, encoding="utf-8")
+                  print("Enabled android:extractNativeLibs=true in AndroidManifest.xml")
           PY
-          
 
       - uses: actions/setup-java@v4
         with:
@@ -413,10 +421,11 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Build live shader translator (libdmsh_xlate.so)
+      - name: Build live shader translator (libdmsh_xlate.so) & adrenotools hooks
         run: |
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           NDK="$SDK/ndk/29.0.14206865"
+          CMAKE="$SDK/cmake/3.31.6/bin/cmake"
           CC_WRAP="$PWD/ci-gen/ndk-clang.sh"
           cat > "$CC_WRAP" <<EOF
           #!/usr/bin/env bash
@@ -431,7 +440,15 @@ jobs:
             -p:StripSymbols=true \
             -o "$PWD/ci-xlate"
           cp "$PWD/ci-xlate/dmsh_xlate.so" dm/android/app/src/main/jniLibs/arm64-v8a/libdmsh_xlate.so
-          ls -lh dm/android/app/src/main/jniLibs/arm64-v8a/libdmsh_xlate.so
+
+          "$CMAKE" -S third_party/libadrenotools -B ci-adrenotools \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_BUILD_TYPE=Release
+          "$CMAKE" --build ci-adrenotools --target hook_impl file_redirect_hook -j$(nproc)
+          find ci-adrenotools -name "*.so" -exec cp -v {} dm/android/app/src/main/jniLibs/arm64-v8a/ \;
+          ls -lh dm/android/app/src/main/jniLibs/arm64-v8a/
 
       - name: Build debug APK
         run: |
