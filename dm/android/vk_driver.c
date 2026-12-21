@@ -403,7 +403,8 @@ static void load_driver(void) {
         snprintf(hookdir, sizeof hookdir, "%s/", hooks);
         if (slash && (size_t)snprintf(dir, sizeof dir, "%.*s/", (int)(slash - drv), drv) < sizeof dir)
             lib = adrenotools_open_libvulkan(RTLD_NOW | RTLD_LOCAL, ADRENOTOOLS_DRIVER_CUSTOM, NULL, hookdir, dir, slash + 1, NULL, NULL);
-        LOG("[vk] driver %s: %s", drv, lib ? "adrenotools opened its loader copy (checking that the driver really took over)" : "adrenotools FAILED, using the system driver");
+        extern char g_linkernsbypass_diag[512];
+        LOG("[vk] driver %s: %s (ns_diag: %s)", drv, lib ? "adrenotools opened its loader copy (checking that the driver really took over)" : "adrenotools FAILED, using the system driver", g_linkernsbypass_diag);
         if (!lib) reason = "load-failed";
         PFN_vkGetInstanceProcAddr g = lib ? (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr") : NULL;
         if (lib && (!g || !driver_has_gpu(g, &pr))) { LOG("[vk] driver %s: no Vulkan 1.1+ GPU here, using the system driver", drv); lib = NULL; reason = "no-gpu"; }
@@ -415,7 +416,7 @@ static void load_driver(void) {
             if (!took) { LOG("[vk] driver %s did NOT take over: %s; the system driver runs (in the adrenotools loader copy)", drv, vwhy); reason = "not-taken-over"; }
         }
         PFN_vkGetInstanceProcAddr dg = NULL;
-        if (!took && ((direct && *direct == '1') || !lib) && strcmp(reason, "no-gpu") && !wrong) {   // [DOOM] direct ICD fallback when adrenotools fails on Android 17 / HyperOS 4
+        if (!took && (direct && *direct == '1') && strcmp(reason, "no-gpu") && !wrong) {   // [DOOM] direct ICD fallback when adrenotools fails on Android 17 / HyperOS 4
             const char *dwhy = "";
             dg = direct_icd(drv, &dwhy);
             if (dg && driver_has_gpu(dg, &pr) && (verified = verify_custom(drv, &pr, &vwhy))) { reason = "ok-direct"; LOG("[vk] driver %s: direct ICD in use", drv); }
