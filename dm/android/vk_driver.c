@@ -261,10 +261,11 @@ static int driver_has_gpu(PFN_vkGetInstanceProcAddr gipa, probe_t *pr) {
 static int verify_custom(const char *lib, const probe_t *pr, const char **why) {
     int m = lib_mapped(lib);
     if (m == 0) { *why = "the library is not mapped (the loader fell back to the system driver; logcat tag hook_impl has the linker error)"; return 0; }
-    if (pr->driver_id && proprietary_id(pr->driver_id)) { *why = "the GPU reports the vendor's proprietary driver"; return 0; }
-    *why = m < 0 ? "mapping not readable, driverID not proprietary" : "library mapped, driverID not proprietary";
+    if (m < 0 && pr->driver_id && proprietary_id(pr->driver_id)) { *why = "mapping not readable and GPU reports proprietary driver"; return 0; }
+    *why = m == 1 ? "library mapped in process" : "mapping not readable, driverID not proprietary";
     return 1;
 }
+
 
 #ifdef DM_ADRENOTOOLS
 // [DOOM] DM_VK_DRIVER_DIRECT=1: the library's own ICD entry, no loader at all. Usable only when the driver itself implements
@@ -414,7 +415,7 @@ static void load_driver(void) {
             if (!took) { LOG("[vk] driver %s did NOT take over: %s; the system driver runs (in the adrenotools loader copy)", drv, vwhy); reason = "not-taken-over"; }
         }
         PFN_vkGetInstanceProcAddr dg = NULL;
-        if (!took && direct && *direct == '1' && strcmp(reason, "no-gpu") && !wrong) {   // [DOOM] experiment: the ICD without a loader
+        if (!took && ((direct && *direct == '1') || !lib) && strcmp(reason, "no-gpu") && !wrong) {   // [DOOM] direct ICD fallback when adrenotools fails on Android 17 / HyperOS 4
             const char *dwhy = "";
             dg = direct_icd(drv, &dwhy);
             if (dg && driver_has_gpu(dg, &pr) && (verified = verify_custom(drv, &pr, &vwhy))) { reason = "ok-direct"; LOG("[vk] driver %s: direct ICD in use", drv); }
