@@ -446,7 +446,7 @@ jobs:
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-29 \
             -DCMAKE_BUILD_TYPE=Release
-          "$CMAKE" --build ci-adrenotools --target hook_impl file_redirect_hook -j$(nproc)
+          "$CMAKE" --build ci-adrenotools -j$(nproc)
           find ci-adrenotools -name "*.so" -exec cp -v {} dm/android/app/src/main/jniLibs/arm64-v8a/ \;
           ls -lh dm/android/app/src/main/jniLibs/arm64-v8a/
 
