@@ -16,312 +16,52 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Patch liblinkernsbypass, vk_driver.c & AndroidManifest.xml for Android 17
+      - name: Link patched libadrenotoolsCy & commit permanent Android 17 fixes
         run: |
+          REPO_URL="https://github.com/cyemac1995/libadrenotoolsCy"
+
+          # 1. Point third_party/libadrenotools submodule to your patched fork
+          git config -f .gitmodules submodule.third_party/libadrenotools.url "$REPO_URL"
+          git submodule sync third_party/libadrenotools
+          git -C third_party/libadrenotools remote set-url origin "$REPO_URL"
+          git -C third_party/libadrenotools fetch origin master
+          git -C third_party/libadrenotools checkout origin/master
+
+          # 2. Permanently update AndroidManifest.xml & vk_driver.c
           python3 - <<'PY'
-          import pathlib, sys
+          import pathlib
 
-          # 1. Patch android_linker_ns.cpp for Android 17 linker64 symbols
-          ns_files = list(pathlib.Path(".").rglob("android_linker_ns.cpp"))
-          if not ns_files:
-              print("ERROR: android_linker_ns.cpp not found anywhere in repo!", file=sys.stderr)
-              sys.exit(1)
-
-          for target in ns_files:
-              print(f"Patching {target}...")
-              src = target.read_text(encoding="utf-8")
-              cut_marker = "using loader_android_create_namespace_t"
-              idx = src.find(cut_marker)
-              if idx == -1:
-                  print(f"ERROR: cut_marker not found in {target}", file=sys.stderr)
-                  sys.exit(1)
-
-              replacement = '''#include <elf.h>
-          #include <cstring>
-          #include <cstdio>
-
-          char g_linkernsbypass_diag[512] = "constructor did not run";
-
-          #define NS_LOG(fmt, ...) do { \\
-              snprintf(g_linkernsbypass_diag, sizeof(g_linkernsbypass_diag), fmt, ##__VA_ARGS__); \\
-              __android_log_print(ANDROID_LOG_INFO, "linkernsbypass", fmt, ##__VA_ARGS__); \\
-          } while (0)
-
-          using loader_android_create_namespace_t = android_namespace_t *(*)(const char *, const char *, const char *, uint64_t, const char *, android_namespace_t *, const void *);
-          using create_namespace_a17_t = android_namespace_t *(*)(const void *, const char *, const char *, const char *, uint64_t, const char *, android_namespace_t *);
-
-          static loader_android_create_namespace_t loader_android_create_namespace;
-          static create_namespace_a17_t create_namespace_a17;
-          static const void *g_linker_caller_addr;
-          static bool lib_loaded;
-
-          bool linkernsbypass_load_status() {
-              return lib_loaded;
-          }
-
-          static struct android_namespace_t *call_create_ns(const char *name,
-                                                            const char *ld_library_path,
-                                                            const char *default_library_path,
-                                                            uint64_t type,
-                                                            const char *permitted_when_isolated_path,
-                                                            android_namespace_t *parent_namespace,
-                                                            const void *caller) {
-              android_namespace_t *ns = nullptr;
-              if (create_namespace_a17) {
-                  ns = create_namespace_a17(caller, name, ld_library_path, default_library_path,
-                                            type, permitted_when_isolated_path, parent_namespace);
-              } else if (loader_android_create_namespace) {
-                  ns = loader_android_create_namespace(name, ld_library_path, default_library_path,
-                                                       type, permitted_when_isolated_path, parent_namespace, caller);
-              }
-              if (!ns) NS_LOG("create_ns(%s) returned null (a17=%d)", name ? name : "null", create_namespace_a17 ? 1 : 0);
-              return ns;
-          }
-
-          struct android_namespace_t *android_create_namespace(const char *name,
-                                                               const char *ld_library_path,
-                                                               const char *default_library_path,
-                                                               uint64_t type,
-                                                               const char *permitted_when_isolated_path,
-                                                               android_namespace_t *parent_namespace) {
-              return call_create_ns(name, ld_library_path, default_library_path, type,
-                                    permitted_when_isolated_path, parent_namespace, __builtin_return_address(0));
-          }
-
-          struct android_namespace_t *android_create_namespace_escape(const char *name,
-                                                                      const char *ld_library_path,
-                                                                      const char *default_library_path,
-                                                                      uint64_t type,
-                                                                      const char *permitted_when_isolated_path,
-                                                                      android_namespace_t *parent_namespace) {
-              const void *caller = g_linker_caller_addr ? g_linker_caller_addr : reinterpret_cast<void *>(&dlopen);
-              return call_create_ns(name, ld_library_path, default_library_path, type,
-                                    permitted_when_isolated_path, parent_namespace, caller);
-          }
-
-          android_get_exported_namespace_t android_get_exported_namespace;
-          android_link_namespaces_all_libs_t android_link_namespaces_all_libs;
-          android_link_namespaces_t android_link_namespaces;
-
-          bool linkernsbypass_link_namespace_to_default_all_libs(android_namespace_t *to) {
-              static auto defaultNs{android_create_namespace_escape("default_copy", nullptr, nullptr, ANDROID_NAMESPACE_TYPE_SHARED, nullptr, nullptr)};
-              if (!defaultNs || !android_link_namespaces_all_libs) {
-                  NS_LOG("link_to_default failed: defaultNs=%p fn=%p", defaultNs, (void*)android_link_namespaces_all_libs);
-                  return false;
-              }
-              bool ok = android_link_namespaces_all_libs(to, defaultNs);
-              if (!ok) NS_LOG("android_link_namespaces_all_libs returned false");
-              return ok;
-          }
-
-          void *linkernsbypass_namespace_dlopen(const char *filename, int flags, android_namespace_t *ns) {
-              android_dlextinfo extInfo{
-                  .flags = ANDROID_DLEXT_USE_NAMESPACE,
-                  .library_namespace = ns
-              };
-              void *h = android_dlopen_ext(filename, flags, &extInfo);
-              if (!h) NS_LOG("namespace_dlopen(%s) failed: %s", filename ? filename : "null", dlerror());
-              return h;
-          }
-
-          #ifndef __NR_memfd_create
-              #if defined(__aarch64__)
-                  #define __NR_memfd_create 279
-              #else
-                  #error Unsupported target architecture!
-              #endif
-          #endif
-
-          void *linkernsbypass_namespace_dlopen_unique(const char *libPath, const char *libTargetDir, int flags, android_namespace_t *ns) {
-              static std::array<char, PATH_MAX> PathBuf{};
-              static uint16_t TargetId{};
-
-              int libTargetFd{[&] () {
-                  if (libTargetDir) {
-                      snprintf(PathBuf.data(), PathBuf.size(), "%s/%d_patched.so", libTargetDir, TargetId);
-                      return open(PathBuf.data(), O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
-                  } else {
-                      errno = 0;
-                      int fd{static_cast<int>(syscall(__NR_memfd_create, libPath, 0))};
-                      if (errno == ENOSYS || fd < 0)
-                          return -1;
-                      else
-                          return fd;
-                  }
-              }()};
-              if (libTargetFd == -1) {
-                  NS_LOG("dlopen_unique: open fd failed for %s (errno=%d)", libPath, errno);
-                  return nullptr;
-              }
-
-              std::array<char, 3> sonameOverwrite{};
-              snprintf(sonameOverwrite.data(), sonameOverwrite.size(), "%03u", TargetId++);
-
-              if (!elf_soname_patch(libPath, libTargetFd, sonameOverwrite.data())) {
-                  NS_LOG("dlopen_unique: elf_soname_patch failed for %s", libPath);
-                  return nullptr;
-              }
-
-              android_dlextinfo hookExtInfo{
-                  .flags = ANDROID_DLEXT_USE_NAMESPACE | ANDROID_DLEXT_USE_LIBRARY_FD,
-                  .library_fd = libTargetFd,
-                  .library_namespace = ns
-              };
-              snprintf(PathBuf.data(), PathBuf.size(), "/proc/self/fd/%d", libTargetFd);
-              void *h = android_dlopen_ext(PathBuf.data(), flags, &hookExtInfo);
-              if (!h) NS_LOG("dlopen_unique(%s) failed: %s", libPath, dlerror());
-              return h;
-          }
-
-          static uintptr_t compute_load_bias(uintptr_t map_start, const char *linker_path) {
-              int fd = open(linker_path, O_RDONLY | O_CLOEXEC);
-              if (fd < 0) return map_start;
-
-              Elf64_Ehdr ehdr{};
-              uintptr_t min_vaddr = UINTPTR_MAX;
-              if (pread(fd, &ehdr, sizeof(ehdr), 0) == sizeof(ehdr) && memcmp(ehdr.e_ident, ELFMAG, SELFMAG) == 0) {
-                  for (uint16_t i = 0; i < ehdr.e_phnum; i++) {
-                      Elf64_Phdr phdr{};
-                      if (pread(fd, &phdr, sizeof(phdr), ehdr.e_phoff + i * sizeof(Elf64_Phdr)) == sizeof(phdr)) {
-                          if (phdr.p_type == PT_LOAD && phdr.p_vaddr < min_vaddr) {
-                              min_vaddr = phdr.p_vaddr;
-                          }
-                      }
-                  }
-              }
-              close(fd);
-              return (min_vaddr != UINTPTR_MAX) ? (map_start - min_vaddr) : map_start;
-          }
-
-          static void *find_linker_symbol(uintptr_t load_bias, const char *linker_path, const char *exact_name, const char *substr_fallback = nullptr) {
-              int fd = open(linker_path, O_RDONLY | O_CLOEXEC);
-              if (fd < 0) return nullptr;
-
-              Elf64_Ehdr ehdr{};
-              if (pread(fd, &ehdr, sizeof(ehdr), 0) != sizeof(ehdr) || memcmp(ehdr.e_ident, ELFMAG, SELFMAG) != 0) {
-                  close(fd);
-                  return nullptr;
-              }
-
-              void *result = nullptr;
-              for (int pass = 0; pass < 2 && !result; pass++) {
-                  for (uint16_t i = 0; i < ehdr.e_shnum && !result; i++) {
-                      Elf64_Shdr shdr{};
-                      if (pread(fd, &shdr, sizeof(shdr), ehdr.e_shoff + i * sizeof(Elf64_Shdr)) != sizeof(shdr))
-                          continue;
-                      if (shdr.sh_type != SHT_SYMTAB && shdr.sh_type != SHT_DYNSYM)
-                          continue;
-
-                      Elf64_Shdr str_shdr{};
-                      if (pread(fd, &str_shdr, sizeof(str_shdr), ehdr.e_shoff + shdr.sh_link * sizeof(Elf64_Shdr)) != sizeof(str_shdr))
-                          continue;
-
-                      char *strtab = static_cast<char *>(malloc(str_shdr.sh_size));
-                      if (!strtab) continue;
-                      if (pread(fd, strtab, str_shdr.sh_size, str_shdr.sh_offset) != static_cast<ssize_t>(str_shdr.sh_size)) {
-                          free(strtab);
-                          continue;
-                      }
-
-                      size_t num_syms = shdr.sh_size / sizeof(Elf64_Sym);
-                      Elf64_Sym *syms = static_cast<Elf64_Sym *>(malloc(shdr.sh_size));
-                      if (syms && pread(fd, syms, shdr.sh_size, shdr.sh_offset) == static_cast<ssize_t>(shdr.sh_size)) {
-                          for (size_t s = 0; s < num_syms; s++) {
-                              if (syms[s].st_name < str_shdr.sh_size && syms[s].st_value != 0) {
-                                  const char *sname = strtab + syms[s].st_name;
-                                  bool match = (pass == 0) ? (strcmp(sname, exact_name) == 0)
-                                                            : (substr_fallback && strstr(sname, substr_fallback) != nullptr);
-                                  if (match) {
-                                      result = reinterpret_cast<void *>(load_bias + syms[s].st_value);
-                                      break;
-                                  }
-                              }
-                          }
-                      }
-                      free(syms);
-                      free(strtab);
-                  }
-              }
-              close(fd);
-              return result;
-          }
-
-          __attribute__((constructor)) static void resolve_linker_symbols() {
-              if (android_get_device_api_level() < 28) return;
-
-              FILE *maps = fopen("/proc/self/maps", "r");
-              if (!maps) { NS_LOG("open /proc/self/maps failed"); return; }
-
-              uintptr_t map_start = 0;
-              char linker_path[PATH_MAX] = {0};
-              char line[1024];
-              while (fgets(line, sizeof(line), maps)) {
-                  uintptr_t start = 0, end = 0, offset = 0;
-                  char perms[8] = {0}, path[PATH_MAX] = {0};
-                  if (sscanf(line, "%lx-%lx %7s %lx %*s %*s %s", &start, &end, perms, &offset, path) == 5) {
-                      if (strstr(path, "/linker64") && offset == 0) {
-                          map_start = start;
-                          snprintf(linker_path, sizeof(linker_path), "%s", path);
-                          break;
-                      }
-                  }
-              }
-              fclose(maps);
-
-              if (!map_start || !linker_path[0]) { NS_LOG("linker64 not found in maps"); return; }
-
-              uintptr_t load_bias = compute_load_bias(map_start, linker_path);
-              g_linker_caller_addr = reinterpret_cast<const void *>(&dlopen);
-
-              android_link_namespaces_all_libs = reinterpret_cast<android_link_namespaces_all_libs_t>(
-                  find_linker_symbol(load_bias, linker_path, "__dl__Z24link_namespaces_all_libsP19android_namespace_tS0_", "link_namespaces_all_libs"));
-              if (!android_link_namespaces_all_libs) { NS_LOG("missing link_namespaces_all_libs in %s", linker_path); return; }
-
-              android_link_namespaces = reinterpret_cast<android_link_namespaces_t>(
-                  find_linker_symbol(load_bias, linker_path, "__dl__Z15link_namespacesP19android_namespace_tS0_PKc", "link_namespaces"));
-              if (!android_link_namespaces) { NS_LOG("missing link_namespaces in %s", linker_path); return; }
-
-              create_namespace_a17 = reinterpret_cast<create_namespace_a17_t>(
-                  find_linker_symbol(load_bias, linker_path, "__dl__Z16create_namespacePKvPKcS2_S2_mS2_P19android_namespace_t"));
-
-              if (!create_namespace_a17) {
-                  loader_android_create_namespace = reinterpret_cast<loader_android_create_namespace_t>(
-                      find_linker_symbol(load_bias, linker_path, "__loader_android_create_namespace", "create_namespace"));
-                  if (!loader_android_create_namespace) { NS_LOG("missing create_namespace in %s", linker_path); return; }
-              }
-
-              android_get_exported_namespace = reinterpret_cast<android_get_exported_namespace_t>(
-                  find_linker_symbol(load_bias, linker_path, "__loader_android_get_exported_namespace", "get_exported_namespace"));
-              if (!android_get_exported_namespace) { NS_LOG("missing get_exported_namespace in %s", linker_path); return; }
-
-              lib_loaded = true;
-              NS_LOG("ok (path=%s a17=%d)", linker_path, create_namespace_a17 ? 1 : 0);
-          }
-          '''
-              target.write_text(src[:idx] + replacement, encoding="utf-8")
-
-          # 2. Patch vk_driver.c to log g_linkernsbypass_diag into boot.log and remove broken || !lib direct_icd trigger
-          vk_files = list(pathlib.Path(".").rglob("vk_driver.c"))
-          for vk in vk_files:
-              print(f"Patching {vk}...")
-              vsrc = vk.read_text(encoding="utf-8")
-              old_log = 'LOG("[vk] driver %s: %s", drv, lib ? "adrenotools opened its loader copy (checking that the driver really took over)" : "adrenotools FAILED, using the system driver");'
-              new_log = 'extern char g_linkernsbypass_diag[512];\n        LOG("[vk] driver %s: %s (ns_diag: %s)", drv, lib ? "adrenotools opened its loader copy (checking that the driver really took over)" : "adrenotools FAILED, using the system driver", g_linkernsbypass_diag);'
-              if old_log in vsrc:
-                  vsrc = vsrc.replace(old_log, new_log, 1)
-              vsrc = vsrc.replace('if (!took && ((direct && *direct == \'1\') || !lib) && strcmp(reason, "no-gpu") && !wrong)',
-                                  'if (!took && (direct && *direct == \'1\') && strcmp(reason, "no-gpu") && !wrong)')
-              vk.write_text(vsrc, encoding="utf-8")
-
-          # 3. Enable extractNativeLibs in AndroidManifest.xml so hook .so files unpack to nativeLibraryDir
           manifest = pathlib.Path("dm/android/app/src/main/AndroidManifest.xml")
           if manifest.exists():
               mtxt = manifest.read_text(encoding="utf-8")
               if "android:extractNativeLibs" not in mtxt:
                   mtxt = mtxt.replace("<application", '<application\n        android:extractNativeLibs="true"', 1)
                   manifest.write_text(mtxt, encoding="utf-8")
-                  print("Enabled android:extractNativeLibs=true in AndroidManifest.xml")
+                  print("Updated AndroidManifest.xml")
+
+          for vk in pathlib.Path(".").rglob("vk_driver.c"):
+              vsrc = vk.read_text(encoding="utf-8")
+              old_log = 'LOG("[vk] driver %s: %s", drv, lib ? "adrenotools opened its loader copy (checking that the driver really took over)" : "adrenotools FAILED, using the system driver");'
+              new_log = 'extern char g_linkernsbypass_diag[512];\n        LOG("[vk] driver %s: %s (ns_diag: %s)", drv, lib ? "adrenotools opened its loader copy (checking that the driver really took over)" : "adrenotools FAILED, using the system driver", g_linkernsbypass_diag);'
+              if old_log in vsrc:
+                  vsrc = vsrc.replace(old_log, new_log, 1)
+              vsrc = vsrc.replace(
+                  'if (!took && ((direct && *direct == \'1\') || !lib) && strcmp(reason, "no-gpu") && !wrong)',
+                  'if (!took && (direct && *direct == \'1\') && strcmp(reason, "no-gpu") && !wrong)'
+              )
+              vk.write_text(vsrc, encoding="utf-8")
+              print(f"Updated {vk}")
           PY
+
+          # 3. Commit changes back to TestBuild if anything changed
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@github.com"
+          git add .gitmodules third_party/libadrenotools dm/android/app/src/main/AndroidManifest.xml
+          git add -u
+          if ! git diff --cached --quiet; then
+            git commit -m "Link patched libadrenotoolsCy fork & enable Android 17 Turnip support"
+            git push origin HEAD:TestBuild
+          fi
 
       - uses: actions/setup-java@v4
         with:
@@ -421,7 +161,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Build live shader translator (libdmsh_xlate.so) & adrenotools hooks
+      - name: Build live shader translator & adrenotools hook libraries
         run: |
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           NDK="$SDK/ndk/29.0.14206865"
