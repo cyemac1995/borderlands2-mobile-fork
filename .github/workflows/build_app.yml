@@ -20,7 +20,7 @@ jobs:
         run: |
           OWNER="cyemac1995"
           REPO="libadrenotoolsCy"
-          FORK_URL="https://github.com{OWNER}/${REPO}"
+          FORK_URL="https://github.com/$OWNER/$REPO"
 
           # Point third_party/libadrenotools submodule to your patched fork
           git config -f .gitmodules submodule.third_party/libadrenotools.url "$FORK_URL"
