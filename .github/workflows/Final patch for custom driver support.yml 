@@ -1,0 +1,61 @@
+name: Finalize Android 17 Turnip Integration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Point libadrenotools submodule to patched fork
+        run: |
+          git config -f .gitmodules submodule.third_party/libadrenotools.url https://github.com
+          git submodule sync third_party/libadrenotools
+          git submodule update --init third_party/libadrenotools
+          git -C third_party/libadrenotools fetch origin master
+          git -C third_party/libadrenotools checkout origin/master
+
+      - name: Patch AndroidManifest.xml & vk_driver.c permanently
+        run: |
+          python3 - <<'PY'
+          import pathlib
+
+          # 1. Add android:extractNativeLibs="true" to AndroidManifest.xml
+          manifest = pathlib.Path("dm/android/app/src/main/AndroidManifest.xml")
+          if manifest.exists():
+              mtxt = manifest.read_text(encoding="utf-8")
+              if "android:extractNativeLibs" not in mtxt:
+                  mtxt = mtxt.replace("<application", '<application\n        android:extractNativeLibs="true"', 1)
+                  manifest.write_text(mtxt, encoding="utf-8")
+                  print("Updated AndroidManifest.xml")
+
+          # 2. Add ns_diag logging and clean fallback in vk_driver.c
+          for vk in pathlib.Path(".").rglob("vk_driver.c"):
+              vsrc = vk.read_text(encoding="utf-8")
+              old_log = 'LOG("[vk] driver %s: %s", drv, lib ? "adrenotools opened its loader copy (checking that the driver really took over)" : "adrenotools FAILED, using the system driver");'
+              new_log = 'extern char g_linkernsbypass_diag[512];\n        LOG("[vk] driver %s: %s (ns_diag: %s)", drv, lib ? "adrenotools opened its loader copy (checking that the driver really took over)" : "adrenotools FAILED, using the system driver", g_linkernsbypass_diag);'
+              if old_log in vsrc:
+                  vsrc = vsrc.replace(old_log, new_log, 1)
+              vsrc = vsrc.replace(
+                  'if (!took && ((direct && *direct == \'1\') || !lib) && strcmp(reason, "no-gpu") && !wrong)',
+                  'if (!took && (direct && *direct == \'1\') && strcmp(reason, "no-gpu") && !wrong)'
+              )
+              vk.write_text(vsrc, encoding="utf-8")
+              print(f"Updated {vk}")
+          PY
+
+      - name: Commit submodule pointer & permanent source fixes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@github.com"
+          git add .gitmodules third_party/libadrenotools dm/android/app/src/main/AndroidManifest.xml
+          git add -u
+          git commit -m "Link patched libadrenotools fork & enable Android 17 Turnip support"
+          git push
