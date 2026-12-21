@@ -313,7 +313,7 @@ jobs:
                                   'if (!took && (direct && *direct == \'1\') && strcmp(reason, "no-gpu") && !wrong)')
               vk.write_text(vsrc, encoding="utf-8")
           PY
-          fi
+          
 
       - uses: actions/setup-java@v4
         with:
