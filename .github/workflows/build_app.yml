@@ -36,6 +36,8 @@ jobs:
           replacement = '''#include <elf.h>
           #include <cstring>
 
+          #define NS_LOG(...) __android_log_print(ANDROID_LOG_INFO, "linkernsbypass", __VA_ARGS__)
+
           using loader_android_create_namespace_t = android_namespace_t *(*)(const char *, const char *, const char *, uint64_t, const char *, android_namespace_t *, const void *);
           using create_namespace_a17_t = android_namespace_t *(*)(const void *, const char *, const char *, const char *, uint64_t, const char *, android_namespace_t *);
 
@@ -45,6 +47,7 @@ jobs:
           static bool lib_loaded;
 
           bool linkernsbypass_load_status() {
+              NS_LOG("linkernsbypass_load_status() -> %d", lib_loaded ? 1 : 0);
               return lib_loaded;
           }
 
@@ -55,12 +58,16 @@ jobs:
                                                             const char *permitted_when_isolated_path,
                                                             android_namespace_t *parent_namespace,
                                                             const void *caller) {
+              android_namespace_t *ns = nullptr;
               if (create_namespace_a17) {
-                  return create_namespace_a17(caller, name, ld_library_path, default_library_path,
-                                              type, permitted_when_isolated_path, parent_namespace);
+                  ns = create_namespace_a17(caller, name, ld_library_path, default_library_path,
+                                            type, permitted_when_isolated_path, parent_namespace);
+              } else if (loader_android_create_namespace) {
+                  ns = loader_android_create_namespace(name, ld_library_path, default_library_path,
+                                                       type, permitted_when_isolated_path, parent_namespace, caller);
               }
-              return loader_android_create_namespace(name, ld_library_path, default_library_path,
-                                                     type, permitted_when_isolated_path, parent_namespace, caller);
+              NS_LOG("create_ns(name=%s, caller=%p) -> %p", name ? name : "null", caller, ns);
+              return ns;
           }
 
           struct android_namespace_t *android_create_namespace(const char *name,
@@ -90,6 +97,7 @@ jobs:
 
           bool linkernsbypass_link_namespace_to_default_all_libs(android_namespace_t *to) {
               static auto defaultNs{android_create_namespace_escape("default_copy", nullptr, nullptr, ANDROID_NAMESPACE_TYPE_SHARED, nullptr, nullptr)};
+              if (!defaultNs || !android_link_namespaces_all_libs) return false;
               return android_link_namespaces_all_libs(to, defaultNs);
           }
 
@@ -98,7 +106,9 @@ jobs:
                   .flags = ANDROID_DLEXT_USE_NAMESPACE,
                   .library_namespace = ns
               };
-              return android_dlopen_ext(filename, flags, &extInfo);
+              void *h = android_dlopen_ext(filename, flags, &extInfo);
+              NS_LOG("namespace_dlopen(%s, ns=%p) -> %p (%s)", filename ? filename : "null", ns, h, h ? "ok" : dlerror());
+              return h;
           }
 
           #ifndef __NR_memfd_create
@@ -126,14 +136,18 @@ jobs:
                           return fd;
                   }
               }()};
-              if (libTargetFd == -1)
+              if (libTargetFd == -1) {
+                  NS_LOG("dlopen_unique: failed to open target fd for %s (errno=%d)", libPath, errno);
                   return nullptr;
+              }
 
               std::array<char, 3> sonameOverwrite{};
               snprintf(sonameOverwrite.data(), sonameOverwrite.size(), "%03u", TargetId++);
 
-              if (!elf_soname_patch(libPath, libTargetFd, sonameOverwrite.data()))
+              if (!elf_soname_patch(libPath, libTargetFd, sonameOverwrite.data())) {
+                  NS_LOG("dlopen_unique: elf_soname_patch failed for %s", libPath);
                   return nullptr;
+              }
 
               android_dlextinfo hookExtInfo{
                   .flags = ANDROID_DLEXT_USE_NAMESPACE | ANDROID_DLEXT_USE_LIBRARY_FD,
@@ -141,7 +155,9 @@ jobs:
                   .library_namespace = ns
               };
               snprintf(PathBuf.data(), PathBuf.size(), "/proc/self/fd/%d", libTargetFd);
-              return android_dlopen_ext(PathBuf.data(), flags, &hookExtInfo);
+              void *h = android_dlopen_ext(PathBuf.data(), flags, &hookExtInfo);
+              NS_LOG("dlopen_unique(%s, ns=%p) -> %p (%s)", libPath, ns, h, h ? "ok" : dlerror());
+              return h;
           }
 
           static uintptr_t compute_load_bias(uintptr_t map_start, const char *linker_path) {
@@ -164,7 +180,7 @@ jobs:
               return (min_vaddr != UINTPTR_MAX) ? (map_start - min_vaddr) : map_start;
           }
 
-          static void *find_linker_symbol(uintptr_t load_bias, const char *linker_path, const char *sym_name) {
+          static void *find_linker_symbol(uintptr_t load_bias, const char *linker_path, const char *exact_name, const char *substr_fallback = nullptr) {
               int fd = open(linker_path, O_RDONLY | O_CLOEXEC);
               if (fd < 0) return nullptr;
 
@@ -175,36 +191,44 @@ jobs:
               }
 
               void *result = nullptr;
-              for (uint16_t i = 0; i < ehdr.e_shnum && !result; i++) {
-                  Elf64_Shdr shdr{};
-                  if (pread(fd, &shdr, sizeof(shdr), ehdr.e_shoff + i * sizeof(Elf64_Shdr)) != sizeof(shdr))
-                      continue;
-                  if (shdr.sh_type != SHT_SYMTAB && shdr.sh_type != SHT_DYNSYM)
-                      continue;
+              for (int pass = 0; pass < 2 && !result; pass++) {
+                  for (uint16_t i = 0; i < ehdr.e_shnum && !result; i++) {
+                      Elf64_Shdr shdr{};
+                      if (pread(fd, &shdr, sizeof(shdr), ehdr.e_shoff + i * sizeof(Elf64_Shdr)) != sizeof(shdr))
+                          continue;
+                      if (shdr.sh_type != SHT_SYMTAB && shdr.sh_type != SHT_DYNSYM)
+                          continue;
 
-                  Elf64_Shdr str_shdr{};
-                  if (pread(fd, &str_shdr, sizeof(str_shdr), ehdr.e_shoff + shdr.sh_link * sizeof(Elf64_Shdr)) != sizeof(str_shdr))
-                      continue;
+                      Elf64_Shdr str_shdr{};
+                      if (pread(fd, &str_shdr, sizeof(str_shdr), ehdr.e_shoff + shdr.sh_link * sizeof(Elf64_Shdr)) != sizeof(str_shdr))
+                          continue;
 
-                  char *strtab = static_cast<char *>(malloc(str_shdr.sh_size));
-                  if (!strtab) continue;
-                  if (pread(fd, strtab, str_shdr.sh_size, str_shdr.sh_offset) != static_cast<ssize_t>(str_shdr.sh_size)) {
-                      free(strtab);
-                      continue;
-                  }
+                      char *strtab = static_cast<char *>(malloc(str_shdr.sh_size));
+                      if (!strtab) continue;
+                      if (pread(fd, strtab, str_shdr.sh_size, str_shdr.sh_offset) != static_cast<ssize_t>(str_shdr.sh_size)) {
+                          free(strtab);
+                          continue;
+                      }
 
-                  size_t num_syms = shdr.sh_size / sizeof(Elf64_Sym);
-                  Elf64_Sym *syms = static_cast<Elf64_Sym *>(malloc(shdr.sh_size));
-                  if (syms && pread(fd, syms, shdr.sh_size, shdr.sh_offset) == static_cast<ssize_t>(shdr.sh_size)) {
-                      for (size_t s = 0; s < num_syms; s++) {
-                          if (syms[s].st_name < str_shdr.sh_size && strcmp(strtab + syms[s].st_name, sym_name) == 0 && syms[s].st_value != 0) {
-                              result = reinterpret_cast<void *>(load_bias + syms[s].st_value);
-                              break;
+                      size_t num_syms = shdr.sh_size / sizeof(Elf64_Sym);
+                      Elf64_Sym *syms = static_cast<Elf64_Sym *>(malloc(shdr.sh_size));
+                      if (syms && pread(fd, syms, shdr.sh_size, shdr.sh_offset) == static_cast<ssize_t>(shdr.sh_size)) {
+                          for (size_t s = 0; s < num_syms; s++) {
+                              if (syms[s].st_name < str_shdr.sh_size && syms[s].st_value != 0) {
+                                  const char *sname = strtab + syms[s].st_name;
+                                  bool match = (pass == 0) ? (strcmp(sname, exact_name) == 0)
+                                                            : (substr_fallback && strstr(sname, substr_fallback) != nullptr);
+                                  if (match) {
+                                      result = reinterpret_cast<void *>(load_bias + syms[s].st_value);
+                                      NS_LOG("resolved %s -> %p", sname, result);
+                                      break;
+                                  }
+                              }
                           }
                       }
+                      free(syms);
+                      free(strtab);
                   }
-                  free(syms);
-                  free(strtab);
               }
               close(fd);
               return result;
@@ -215,7 +239,10 @@ jobs:
                   return;
 
               FILE *maps = fopen("/proc/self/maps", "r");
-              if (!maps) return;
+              if (!maps) {
+                  NS_LOG("failed to open /proc/self/maps");
+                  return;
+              }
 
               uintptr_t map_start = 0;
               char linker_path[PATH_MAX] = {0};
@@ -233,52 +260,56 @@ jobs:
               }
               fclose(maps);
 
-              if (!map_start || !linker_path[0])
+              if (!map_start || !linker_path[0]) {
+                  NS_LOG("linker64 not found in /proc/self/maps");
                   return;
+              }
 
               uintptr_t load_bias = compute_load_bias(map_start, linker_path);
-              g_linker_caller_addr = reinterpret_cast<const void *>(map_start + 0x1000);
+              // &dlopen belongs to libdl.so, which is a real soinfo in linker64's solist
+              g_linker_caller_addr = reinterpret_cast<const void *>(&dlopen);
+              NS_LOG("linker64 path=%s map_start=%lx load_bias=%lx", linker_path, (unsigned long)map_start, (unsigned long)load_bias);
 
               android_link_namespaces_all_libs = reinterpret_cast<android_link_namespaces_all_libs_t>(
-                  find_linker_symbol(load_bias, linker_path, "__dl__Z24link_namespaces_all_libsP19android_namespace_tS0_"));
-              if (!android_link_namespaces_all_libs)
-                  android_link_namespaces_all_libs = reinterpret_cast<android_link_namespaces_all_libs_t>(
-                      find_linker_symbol(load_bias, linker_path, "__loader_android_link_namespaces_all_libs"));
-              if (!android_link_namespaces_all_libs)
+                  find_linker_symbol(load_bias, linker_path, "__dl__Z24link_namespaces_all_libsP19android_namespace_tS0_", "link_namespaces_all_libs"));
+              if (!android_link_namespaces_all_libs) {
+                  NS_LOG("missing link_namespaces_all_libs");
                   return;
+              }
 
               android_link_namespaces = reinterpret_cast<android_link_namespaces_t>(
-                  find_linker_symbol(load_bias, linker_path, "__dl__Z15link_namespacesP19android_namespace_tS0_PKc"));
-              if (!android_link_namespaces)
-                  android_link_namespaces = reinterpret_cast<android_link_namespaces_t>(
-                      find_linker_symbol(load_bias, linker_path, "__loader_android_link_namespaces"));
-              if (!android_link_namespaces)
+                  find_linker_symbol(load_bias, linker_path, "__dl__Z15link_namespacesP19android_namespace_tS0_PKc", "link_namespaces"));
+              if (!android_link_namespaces) {
+                  NS_LOG("missing link_namespaces");
                   return;
+              }
 
               create_namespace_a17 = reinterpret_cast<create_namespace_a17_t>(
                   find_linker_symbol(load_bias, linker_path, "__dl__Z16create_namespacePKvPKcS2_S2_mS2_P19android_namespace_t"));
 
               if (!create_namespace_a17) {
                   loader_android_create_namespace = reinterpret_cast<loader_android_create_namespace_t>(
-                      find_linker_symbol(load_bias, linker_path, "__loader_android_create_namespace"));
-                  if (!loader_android_create_namespace)
+                      find_linker_symbol(load_bias, linker_path, "__loader_android_create_namespace", "create_namespace"));
+                  if (!loader_android_create_namespace) {
+                      NS_LOG("missing create_namespace");
                       return;
+                  }
               }
 
               android_get_exported_namespace = reinterpret_cast<android_get_exported_namespace_t>(
-                  find_linker_symbol(load_bias, linker_path, "__dl__Z22get_exported_namespacePKc"));
-              if (!android_get_exported_namespace)
-                  android_get_exported_namespace = reinterpret_cast<android_get_exported_namespace_t>(
-                      find_linker_symbol(load_bias, linker_path, "__loader_android_get_exported_namespace"));
-              if (!android_get_exported_namespace)
+                  find_linker_symbol(load_bias, linker_path, "__loader_android_get_exported_namespace", "get_exported_namespace"));
+              if (!android_get_exported_namespace) {
+                  NS_LOG("missing get_exported_namespace");
                   return;
+              }
 
               lib_loaded = true;
+              NS_LOG("lib_loaded = true!");
           }
           '''
 
           target.write_text(src[:idx] + replacement, encoding="utf-8")
-          print("Successfully patched android_linker_ns.cpp with ELF symtab/dynsym resolver!")
+          print("Successfully patched android_linker_ns.cpp with diagnostics & substring fallbacks!")
           PY
           fi
 
