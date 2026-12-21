@@ -16,7 +16,7 @@ jobs:
 
       - name: Point libadrenotools submodule to patched fork
         run: |
-          git config -f .gitmodules submodule.third_party/libadrenotools.url https://github.com
+          git config -f .gitmodules submodule.third_party/libadrenotools.url https://github.com/cyemac1995/libadrenotoolsCy
           git submodule sync third_party/libadrenotools
           git submodule update --init third_party/libadrenotools
           git -C third_party/libadrenotools fetch origin master
