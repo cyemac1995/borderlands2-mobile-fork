@@ -32,6 +32,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <strings.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -138,7 +139,147 @@ static void log_sync_start(void) {
     pthread_t th; if (pthread_create(&th, NULL, log_sync_thread, NULL)) return;
     pthread_setname_np(th, "dm-logsync"); pthread_detach(th); g_sync_on = 1; log_sync_kick();
 }
+int dm_fps_setting(void);
+
+// ---- Abnormal-Only Black-Box Logger (writes ONLY buggy/abnormal lines to logs/anomaly.log) ----
+static char g_anom_path[1200];
+static int g_anom_capped = 0;
+#define ANOM_MAX_BYTES (4l << 20) // Hard cap at 4 MB per session so storage never fills up
+
+static int ci_has(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return 0;
+    size_t len = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        if (strncasecmp(p, needle, len) == 0) return 1;
+    }
+    return 0;
+}
+
+static const char *anom_classify(int prio, const char *tag, const char *s) {
+    // Ignore harmless/expected startup messages
+    if (ci_has(s, "gfx-") || ci_has(s, "marker") || ci_has(s, "dm-vvl")) return NULL;
+
+    // 1. Fatal errors, red-flag engine diagnostics, and explicit errors
+    if (prio >= ANDROID_LOG_ERROR || strstr(s, "【红】") || ci_has(s, "FATAL") || ci_has(s, "ERROR"))
+        return "error";
+
+    // 2. Long frame spikes & stalls (> frame budget)
+    if (strstr(s, "[长帧]") || ci_has(s, "long frame") || ci_has(s, "stall"))
+        return "frame_spike";
+
+    // 3. Vulkan / Custom driver / ZeroFG failures
+    if (ci_has(s, "VK_ERROR") || ci_has(s, "device lost") || ci_has(s, "adrenotools FAILED") ||
+        ci_has(s, "falling back") || ci_has(s, "Create failed") || (ci_has(s, "Resize") && ci_has(s, "failed")))
+        return "driver_or_gfx_fail";
+
+    // 4. Async shader queue overflow or forced synchronous fallback
+    if (ci_has(s, "async") && (ci_has(s, "full") || ci_has(s, "overflow") || ci_has(s, "drop") || ci_has(s, "sync") || ci_has(s, "fail")))
+        return "async_overflow";
+
+    // 5. NVN translation, live shader translation (xlate), and .xgspack / cache anomalies
+    if (ci_has(s, "xgspack") || ci_has(s, "shader-pack")) {
+        if ((ci_has(s, "fail") || ci_has(s, "bad") || ci_has(s, "corrupt") || ci_has(s, "invalid") || ci_has(s, "missing")) && !strstr(s, "bad=0"))
+            return "xgspack_bug";
+    }
+    if ((ci_has(s, "nvn") || ci_has(s, "[vk]")) &&
+        (ci_has(s, "fail") || ci_has(s, "unsupported") || ci_has(s, "unhandled") || ci_has(s, "timeout") || ci_has(s, "bad command"))) {
+        return "nvn_translate_bug";
+    }
+    if ((ci_has(s, "xlate") && (ci_has(s, "fail") || ci_has(s, "bad"))) || ci_has(s, "corrupt") || ci_has(s, "mismatch"))
+        return "shader_or_data_bug";
+
+    // 6. Memory leaks, runaway RSS growth, OOM, and Android low-memory warnings
+    if (ci_has(s, "out of memory") || ci_has(s, "alloc failed") || ci_has(s, "mmap failed") ||
+        ci_has(s, "trim memory level 10") || ci_has(s, "trim memory level 15") ||
+        ci_has(s, "leak") || ci_has(s, "exhausted")) {
+        return "memory_leak_or_oom";
+    }
+    const char *rp = strstr(s, "rss_mb=");
+    if (rp) {
+        long rss = strtol(rp + 7, NULL, 10);
+        static long s_base_rss = 0;
+        if (rss > 1500 && s_base_rss == 0) s_base_rss = rss;
+        if (rss > 6500 || (s_base_rss > 0 && rss > s_base_rss + 1800)) {
+            return "memory_leak_growth";
+        }
+    }
+
+    // 7. Runtime warnings from engine/Vulkan
+    if (prio == ANDROID_LOG_WARN)
+        return "warning";
+
+    // 8. FPS drops (>40% = huge_fps_drop, >25% = low_fps, ignoring 0.0 during loading screens)
+    const char *fp = strstr(s, "fps=");
+    if (fp) {
+        float fps = strtof(fp + 4, NULL);
+        int target = dm_fps_setting();
+        if (fps > 2.0f && fps < (float)target * 0.60f)
+            return "huge_fps_drop";
+        if (fps > 2.0f && fps < (float)target * 0.75f)
+            return "low_fps";
+    }
+
+    // 9. CPU & GPU anomalies: slow frame times, HyperOS CPU clock caps, thermal throttling, GPU hangs
+    if (ci_has(s, "gpu hang") || ci_has(s, "gpu timeout") || ci_has(s, "device reset") || ci_has(s, "TDR")) {
+        return "gpu_hang_or_reset";
+    }
+    if (strstr(s, "thermal ") && !strstr(s, "thermal none") && !strstr(s, "thermal light")) {
+        return "thermal_throttle";
+    }
+    const char *pol = strstr(s, "policies MHz");
+    if (pol) {
+        const char *p6 = strstr(pol, "p6 ");
+        if (p6) {
+            int pmin = 0, pcur = 0, pmax = 0;
+            if (sscanf(p6 + 3, "%d/%d/%d", &pmin, &pcur, &pmax) == 3 && pmax > 0 && pmax < 1500) {
+                return "cpu_clock_throttled";
+            }
+        }
+    }
+    const char *gp = strstr(s, "gpu_ms=");
+    if (gp) {
+        float gms = strtof(gp + 7, NULL);
+        float budget = (dm_fps_setting() == 30) ? 31.0f : 16.0f;
+        if (gms > budget)
+            return "gpu_slow";
+    }
+    const char *cp = strstr(s, "submit_cpu_ms=");
+    if (cp) {
+        float cms = strtof(cp + 14, NULL);
+        float budget = (dm_fps_setting() == 30) ? 25.0f : 13.5f;
+        if (cms > budget)
+            return "cpu_slow";
+    }
+
+    return NULL; // Normal behavior -> ignored
+}
+
+static void anom_record_and_check(int prio, const char *tag, const char *s) {
+    if (!g_anom_path[0] || g_anom_capped) return;
+    const char *why = anom_classify(prio, tag, s);
+    if (!why) return;
+
+    pthread_mutex_lock(&g_log_mu);
+    if (!g_anom_capped) {
+        FILE *af = fopen(g_anom_path, "a");
+        if (af) {
+            long sz = ftell(af);
+            if (sz >= ANOM_MAX_BYTES) {
+                fprintf(af, "[anom] anomaly.log reached 4 MB cap for this session; further entries suppressed.\n");
+                g_anom_capped = 1;
+            } else {
+                time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
+                if (tag) fprintf(af, "[%02d:%02d:%02d] [%s] [%s] %s\n", tm.tm_hour, tm.tm_min, tm.tm_sec, why, tag, s);
+                else fprintf(af, "[%02d:%02d:%02d] [%s] %s\n", tm.tm_hour, tm.tm_min, tm.tm_sec, why, s);
+            }
+            fclose(af);
+        }
+    }
+    pthread_mutex_unlock(&g_log_mu);
+}
+
 static void log_file_line(const char *tag, const char *s) {
+    anom_record_and_check(ANDROID_LOG_INFO, tag, s);
     if (!g_logf) return;
     pthread_mutex_lock(&g_log_mu);
     if (tag) fprintf(g_logf, "[%s] %s\n", tag, s); else { fputs(s, g_logf); fputc('\n', g_logf); }
@@ -158,9 +299,9 @@ static void *log_pump(void *arg) {
     while ((k = read(fd, buf + have, sizeof buf - 1 - have)) > 0) {
         atomic_store(&g_pump_busy, 1);
         have += (size_t)k; buf[have] = 0; char *s = buf, *nl;
-        while ((nl = strchr(s, '\n'))) { *nl = 0; __android_log_write(ANDROID_LOG_INFO, "dm", s); note_fatal(s); log_file_line(NULL, s); s = nl + 1; }
+        while ((nl = strchr(s, '\n'))) { *nl = 0; if (!g_log_off) __android_log_write(ANDROID_LOG_INFO, "dm", s); note_fatal(s); log_file_line(NULL, s); s = nl + 1; }
         have = strlen(s); memmove(buf, s, have);
-        if (have == sizeof buf - 1) { __android_log_write(ANDROID_LOG_INFO, "dm", buf); log_file_line(NULL, buf); have = 0; }
+        if (have == sizeof buf - 1) { if (!g_log_off) __android_log_write(ANDROID_LOG_INFO, "dm", buf); log_file_line(NULL, buf); have = 0; }
         atomic_store(&g_pump_busy, 0);
     }
     return NULL;
@@ -169,6 +310,7 @@ static void *log_pump(void *arg) {
 // dm-input, dm-vvl) comes here (CMakeLists.txt: -Wl,--wrap=__android_log_print): to logcat as before, and into boot.log.
 int __wrap___android_log_print(int prio, const char *tag, const char *fmt, ...) {
     char text[1024]; va_list a; va_start(a, fmt); vsnprintf(text, sizeof text, fmt, a); va_end(a);
+    anom_record_and_check(prio, tag ? tag : "?", text);
     if (g_log_off) { if (prio >= ANDROID_LOG_FATAL) snprintf(g_crash_note, sizeof g_crash_note, "[%s] FATAL: %s", tag ? tag : "?", text); return 0; }
     int r = __android_log_write(prio, tag, text);
     if (prio >= ANDROID_LOG_FATAL) snprintf(g_crash_note, sizeof g_crash_note, "[%s] FATAL: %s", tag ? tag : "?", text);
@@ -269,6 +411,13 @@ static void log_cpu(void) {
 }
 static void log_init(void) {
     static int initialized; if (initialized) return; initialized = 1;
+
+    char dir[1100]; snprintf(dir, sizeof dir, "%s/logs", g_src);
+    { struct stat st; if (!g_src[0] || ((stat(dir, &st) || !S_ISDIR(st.st_mode)) && mkdir(dir, 0775)) || access(dir, W_OK)) snprintf(dir, sizeof dir, "%s", g_runtime); }
+    snprintf(g_anom_path, sizeof g_anom_path, "%s/anomaly.log", dir);
+    char aprev[1220]; snprintf(aprev, sizeof aprev, "%s/anomaly.prev.log", dir);
+    if (rename(g_anom_path, aprev) && errno != ENOENT) unlink(g_anom_path);
+
 #ifdef DM_GAME_BL2
     // [BL2] 日志总开关在 dm/env：DM_LOG=0 关、1 开（缺省 0 = 关）。关掉时不建 boot.log、不刷 logcat，崩溃标记照旧
     // [BL2] the log switch lives in dm/env: DM_LOG=0 off, 1 on (default 0 = off); a closed switch writes no boot.log / logcat lines
@@ -278,29 +427,29 @@ static void log_init(void) {
           if (!strncmp(p, "DM_LOG=", 7)) { log_on = atoi(p + 7); break; } } fclose(ef); } }
     if (!log_on) {
         g_log_off = 1;
-        snprintf(g_crash_flag, sizeof g_crash_flag, "%s/dm-crash.txt", g_files);
-        crash_set_report_hook(crash_report_hook);
-        { int nul = open("/dev/null", O_WRONLY); if (nul >= 0) { dup2(nul, 2); if (nul != 2) close(nul); } }
-        return;
     }
 #endif
-    // [D3] boot.log goes straight into Download/<data folder>/logs (next to crash.txt and logcat.txt, reachable with a file manager on
-    // Android 11+, and on disk line by line even when the system kills the app), else into the runtime dir as before
-    char dir[1100]; snprintf(dir, sizeof dir, "%s/logs", g_src);
-    { struct stat st; if (!g_src[0] || ((stat(dir, &st) || !S_ISDIR(st.st_mode)) && mkdir(dir, 0775)) || access(dir, W_OK)) snprintf(dir, sizeof dir, "%s", g_runtime); }
-    char prev[1220]; snprintf(g_log_path, sizeof g_log_path, "%s/boot.log", dir); snprintf(prev, sizeof prev, "%s/boot.prev.log", dir);
-    setenv("DM_LOG_DIR", dir, 1);   // [DOS2] NR-HEAT: shader-heat.tsv goes next to boot.log (xbg_nr_heat.inc)
-    if (rename(g_log_path, prev) && errno != ENOENT) unlink(g_log_path);   // [DOOM] one previous run kept; never append forever
-    g_logf = fopen(g_log_path, "w"); g_log_fd = g_logf ? fileno(g_logf) : -1;
-    log_limit();
+
     snprintf(g_crash_flag, sizeof g_crash_flag, "%s/dm-crash.txt", g_files);
     crash_set_report_hook(crash_report_hook);
+
+    if (!g_log_off) {
+        char prev[1220]; snprintf(g_log_path, sizeof g_log_path, "%s/boot.log", dir); snprintf(prev, sizeof prev, "%s/boot.prev.log", dir);
+        setenv("DM_LOG_DIR", dir, 1);   // [DOS2] NR-HEAT: shader-heat.tsv goes next to boot.log (xbg_nr_heat.inc)
+        if (rename(g_log_path, prev) && errno != ENOENT) unlink(g_log_path);   // [DOOM] one previous run kept; never append forever
+        g_logf = fopen(g_log_path, "w"); g_log_fd = g_logf ? fileno(g_logf) : -1;
+        log_limit();
+    }
+
     int fds[2]; if (pipe(fds)) return;
     dup2(fds[1], 2); close(fds[1]); setvbuf(stderr, NULL, _IOLBF, 0);
     pthread_t th; if (!pthread_create(&th, NULL, log_pump, (void *)(intptr_t)fds[0])) { pthread_setname_np(th, "dm-log"); pthread_detach(th); }
-    log_sync_start();   // [DOS2] issue #3: the log on disk even when the kernel crashes (the thread reads DM_LOG_SYNC* again after every sync: dm/env too)
-    log_header();
+    if (!g_log_off) {
+        log_sync_start();   // [DOS2] issue #3: the log on disk even when the kernel crashes (the thread reads DM_LOG_SYNC* again after every sync: dm/env too)
+        log_header();
+    }
 }
+
 
 static void mkdirs(const char *p) {
     char b[1100]; snprintf(b, sizeof b, "%s", p);
