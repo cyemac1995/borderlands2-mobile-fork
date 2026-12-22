@@ -1722,84 +1722,81 @@ __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
     return __atomic_load_n(&g_is_sniper_zoom, __ATOMIC_RELAXED);
 }
 
-static uint64_t g_last_rot_ns;
 
-static uint64_t bl2_rot_interval_ns(void) {
-    static int s_last_hz = 0;
-    static uint64_t s_interval_ns = 15500000ull;
+static int g_locked_fov_off = -1;
 
-    int target_hz = 60;
-    const char *fps_env = getenv("DM_FPS");
-    if (!fps_env || !*fps_env) fps_env = getenv("DM_TARGET_FPS");
-    if (!fps_env || !*fps_env) fps_env = getenv("DM_MAX_FPS");
-    if (fps_env && *fps_env) {
-        int v = atoi(fps_env);
-        if (v >= 110) target_hz = 120;
-        else if (v >= 50) target_hz = 60;
-        else if (v >= 25) target_hz = 30;
-    }
+static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov) {
+    float fn_fov = 0.0f;
+    float scan_fov = 85.0f;
 
-    const char *zfg = getenv("DM_ZEROFG");
-    if (target_hz == 30 && zfg && atoi(zfg) > 0) {
-        target_hz = 60;
-    }
-
-    if (target_hz != s_last_hz) {
-        s_last_hz = target_hz;
-        if (target_hz >= 120) s_interval_ns = 7500000ull;
-        else if (target_hz <= 30) s_interval_ns = 31000000ull;
-        else s_interval_ns = 15500000ull;
-        cheat_log("[bl2-rot] touch poll interval=%llu ns (~%d Hz)",
-                  (unsigned long long)s_interval_ns, target_hz);
-    }
-    return s_interval_ns;
-}
-
-
-static float bl2_read_live_fov(uintptr_t pc) {
-    float cam_fov = 85.0f;
-    if (pc >= 0x1000000000ull && pc < 0x2000000000ull && g_cam_off > 0) {
+    if (pc >= 0x1000000000ull && pc < 0x8000000000ull && g_cam_off > 0) {
         uint64_t cam = rd64(pc + g_cam_off);
-        if (cam >= 0x1000000000ull && cam < 0x2000000000ull) {
-            for (int off = 0x1f0; off <= 0x420; off += 4) {
+        if (cam >= 0x1000000000ull && cam < 0x8000000000ull) {
+            // 1. Call Camera::GetFOVAngle() directly via ProcessEvent (safe on game thread)
+            if (g_fn_getfov && g_proc_event) {
+                uint8_t par[16] __attribute__((aligned(16)));
+                memset(par, 0, sizeof par);
+                cheat_pe((void *)(uintptr_t)cam, (void *)(uintptr_t)g_fn_getfov, par);
                 float f = 0.0f;
-                if (safe_read(cam + off, &f, 4) && f >= 5.0f && f < cam_fov) {
-                    cam_fov = f;
+                memcpy(&f, par, 4);
+                if (f >= 5.0f && f <= 130.0f) {
+                    fn_fov = f;
+                }
+            }
+
+            // 2. Also track memory offset inside PlayerCamera as backup/verification
+            if (g_locked_fov_off > 0) {
+                float f = 0.0f;
+                if (safe_read(cam + g_locked_fov_off, &f, 4) && f >= 5.0f && f <= 130.0f) {
+                    scan_fov = f;
+                }
+            } else {
+                int best_off = -1;
+                for (int off = 0x180; off <= 0xb00; off += 4) {
+                    float f = 0.0f;
+                    if (!safe_read(cam + off, &f, 4)) continue;
+                    if (f >= 11.0f && f <= 78.0f && f < scan_fov) {
+                        scan_fov = f;
+                        best_off = off;
+                    }
+                }
+                if (best_off > 0 && scan_fov < 78.0f) {
+                    g_locked_fov_off = best_off;
+                    cheat_log("[bl2-fov] LOCKED Camera FOV offset=+0x%x (val=%.2f)", best_off, scan_fov);
                 }
             }
         }
     }
-    return cam_fov;
-}
 
+    if (out_fn_fov) *out_fn_fov = fn_fov;
+    if (fn_fov >= 5.0f && fn_fov <= 130.0f) return fn_fov;
+    return scan_fov;
+}
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
     if (__atomic_load_n(&g_rot_ready, __ATOMIC_ACQUIRE) != 1) return;
 
-
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-    uint64_t interval_ns = bl2_rot_interval_ns();
-    if (g_last_rot_ns && (now_ns - g_last_rot_ns) < interval_ns) return;
-    g_last_rot_ns = now_ns;
-
     uintptr_t pc = (uintptr_t)live_pc;
-    if (pc < 0x1000000000ull || pc >= 0x2000000000ull || rd64(pc + 0x40) == 0) return;
+    if (pc < 0x1000000000ull || pc >= 0x8000000000ull || rd64(pc + 0x40) == 0) return;
 
     if (g_pc_inst != pc) {
         g_pc_inst = pc;
         g_pitch_offs[0] = 0xa4; g_num_pitch = 1;
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
         g_mirrors_done  = 0;
-        cheat_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
+        g_locked_fov_off = -1;
+        cheat_log("[bl2-rot] LIVE PlayerController=0x%llx (cam=0x%llx getfov=0x%llx)",
+                  (unsigned long long)g_pc_inst,
+                  g_cam_off > 0 ? (unsigned long long)rd64(g_pc_inst + g_cam_off) : 0ull,
+                  (unsigned long long)g_fn_getfov);
         __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
 
-        static float s_base_fov = 85.0f;
-    float live_fov = bl2_read_live_fov(g_pc_inst);
-    if (live_fov >= 75.0f && live_fov <= 120.0f) {
+    static float s_base_fov = 85.0f;
+    float fn_fov = 0.0f;
+    float live_fov = bl2_read_live_fov(g_pc_inst, &fn_fov);
+    if (live_fov >= 78.5f && live_fov <= 120.0f) {
         s_base_fov = live_fov;
     }
     __atomic_store_n(&g_is_sniper_zoom, (live_fov < 35.0f) ? 1 : 0, __ATOMIC_RELAXED);
@@ -1808,41 +1805,30 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
     double raw_dx = g_bl2_drain_x;
     double raw_dy = g_bl2_drain_y;
 
-    // Tuned proportional zoom curve verified from BL2 cam_fov (85° hipfire, 35°-55° rifle/pistol, 6.7°-15° sniper)
+    // Proportional sensitivity across all optics (iron sights, scoped pistols, rifles, snipers)
     double zoom_ratio = (double)live_fov / (double)s_base_fov;
     if (zoom_ratio > 1.0) zoom_ratio = 1.0;
-    if (zoom_ratio < 0.05) zoom_ratio = 0.05;
-    double fov_mult = (live_fov < (s_base_fov - 5.0f) || g_bl2_ads_held)
-                          ? __builtin_pow(zoom_ratio, 0.65)
+    if (zoom_ratio < 0.08) zoom_ratio = 0.08;
+    double fov_mult = (live_fov < (s_base_fov - 4.0f) || g_bl2_ads_held)
+                          ? __builtin_pow(zoom_ratio, 0.70)
                           : 1.0;
-    if (fov_mult < 0.18 && (live_fov < (s_base_fov - 5.0f) || g_bl2_ads_held)) {
-        fov_mult = 0.18;
+    if (fov_mult < 0.20 && (live_fov < (s_base_fov - 4.0f) || g_bl2_ads_held)) {
+        fov_mult = 0.20;
     }
 
-    // Rate-limited diagnostic log (once per second during ADS or touch swipe)
+    // Rate-limited diagnostic log (once per second during swipe)
     static uint64_t s_fov_log_ns;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
     if ((g_bl2_ads_held || raw_dx != 0.0 || raw_dy != 0.0) && (now_ns - s_fov_log_ns) > 1000000000ull) {
         s_fov_log_ns = now_ns;
-        cheat_log("[bl2-fov] base=%.1f live=%.2f mult=%.3f", s_base_fov, live_fov, fov_mult);
+        cheat_log("[bl2-fov] fn_fov=%.2f off=0x%x base=%.1f live=%.2f mult=%.3f",
+                  fn_fov, g_locked_fov_off, s_base_fov, live_fov, fov_mult);
     }
 
-
-    // Automatic micro-jitter damping scaled by zoom level (0.0 on hipfire, 0.35 to 0.55 on zoomed optics)
-    static double s_smooth_w = -1.0;
-    if (s_smooth_w < 0.0) {
-        const char *se = getenv("DM_SWIPE_SMOOTH");
-        double pct = (se && *se) ? atof(se) : 0.0;
-        if (pct < 0.0) pct = 0.0;
-        if (pct > 50.0) pct = 50.0;
-        s_smooth_w = pct / 100.0;
-    }
-    double eff_smooth = s_smooth_w;
-    if (fov_mult < 0.75) {
-        double zoom_damp = 0.35 + (0.75 - fov_mult) * 0.30;
-        if (zoom_damp > 0.55) zoom_damp = 0.55;
-        if (eff_smooth < zoom_damp) eff_smooth = zoom_damp;
-    }
-
+    // Light smoothing on hipfire (0.15) to kill 1-px touch jitter, stronger (0.40) when zoomed in
+    double eff_smooth = (fov_mult < 0.85) ? 0.40 : 0.15;
     g_smooth_dx = g_smooth_dx * eff_smooth + raw_dx * (1.0 - eff_smooth);
     g_smooth_dy = g_smooth_dy * eff_smooth + raw_dy * (1.0 - eff_smooth);
 
@@ -1898,18 +1884,18 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
     }
 }
 
-
 static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     __atomic_fetch_add(&g_pe_hits, 1, __ATOMIC_RELAXED);
     cheat_drain();
     cheat_ai_tick();
     if (g_pc_cls && obj && *(uint64_t *)((uintptr_t)obj + 0x50) == g_pc_cls) {
-                bl2_apply_direct_touch_look(obj);
-}
+        uintptr_t pc = (uintptr_t)obj;
+        if (pc >= 0x1000000000ull && pc < 0x8000000000ull && rd64(pc + 0x40) != 0 && g_pc_inst != pc) {
+            bl2_apply_direct_touch_look(obj);
+        }
+    }
     g_pe_orig(obj, fn, parms, res);
 }
-
-
 
 
 
@@ -2151,8 +2137,10 @@ static void cheat_run(char *line) {
 
 // 出图钩子每帧调一次（每 16 帧才看文件）；只读文件 + 一次 ProcessEvent
 void dm_bl2_cheat_tick(void) {
+    if (g_pc_inst) bl2_apply_direct_touch_look((void *)(uintptr_t)g_pc_inst);
     if (__atomic_load_n(&g_cheat_state, __ATOMIC_ACQUIRE) != 1) return;
     if (!g_dir[0]) return;
+
     // 时间循环：每 5 秒把时间推 3 小时（和帧率无关）
     if (g_cycle_on && g_fn_timeofday) {
         time_t now = time(NULL);
