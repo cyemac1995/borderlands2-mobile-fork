@@ -370,6 +370,7 @@ static void receipt(const NpadState *s, uint32_t id, uint32_t style, uint64_t km
 }
 
 void (*dm_pad_hook)(uint64_t, uint64_t *, int32_t *, int32_t *, int32_t *, int32_t *);
+extern volatile int g_bl2_ads_held;
 static void fill(NpadState *s, uint32_t id, uint32_t style) {
     pthread_once(&g_receipt_once, receipt_init);
     DM_PROF(0, "taps", ui_taps_step());
@@ -453,6 +454,7 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
 #else
     s->attributes = ATTR_CONNECTED;
 #endif
+    g_bl2_ads_held = (s->buttons & DM_BTN_ZL) ? 1 : 0;
     atomic_store_explicit(&g_sampled_right,(uint32_t)s->rx|((uint64_t)(uint32_t)s->ry<<32),memory_order_release);
     receipt(s, id, style, km, read_start_ns);
 }
