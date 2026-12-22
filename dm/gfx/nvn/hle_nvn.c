@@ -2600,10 +2600,11 @@ static int pace_adapt_enabled(void) {
 // at the largest integer fraction of the refresh rate not above the cap (nvn_pace_cap_hz) instead of the "at least 60" tier.
 // 0 / unset = the old rule (other games: unchanged). DM_PRESENT_HZ still pins a fixed rate; DM_PACE_ADAPT=1 keeps its own 60 cap.
 static double present_cap_hz(void) {
-    static double v = -1;
-    if (v < 0) { const char *e = getenv("DM_PRESENT_MAX_HZ"); v = e && *e ? atof(e) : 0; if (!(v >= 10 && v <= 240)) v = 0; }
-    return v;
+    const char *e = getenv("DM_PRESENT_MAX_HZ");
+    double v = (e && *e) ? atof(e) : 0;
+    return (v >= 10 && v <= 240) ? v : 0;
 }
+
 #ifdef DM_GAME_DOS2
 // [DOS2] DM_DOS2_FPS (nvn_vk.c dm_dos2_fps; the gear's 90 / 120 / uncapped, docs/dos2/DOS2_PORT.md "Лимит кадров 90 / 120 / без
 // ограничения"): the target replaces the rules below; unset = them, unchanged. The game paces nothing itself in its Running / Menu
