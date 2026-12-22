@@ -1638,6 +1638,7 @@ extern int dm_touch_look_add(float dx_dp, float dy_dp, float k);
 extern volatile double g_bl2_drain_x, g_bl2_drain_y;
 extern volatile int g_bl2_ads_held;
 extern volatile int g_bl2_manual_zl;
+
 static double g_smooth_dx, g_smooth_dy;
 static double g_rem_p, g_rem_y;
 static int g_cam_off = -1, g_pc_fov_off = -1;
@@ -1718,9 +1719,12 @@ static int bl2_rot_init_standalone(void) {
 
 
 static volatile int g_is_sniper_zoom;
+static volatile int g_sniper_equipped = 0;
+static volatile int g_optic_zoom_tier = 1; // 0 = iron sights (0.62x), 1 = reflex/holo (0.46x), 2 = high-zoom scope (0.30x), 3 = sniper (0.22x)
 
 __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
-    return __atomic_load_n(&g_is_sniper_zoom, __ATOMIC_RELAXED);
+    if (g_bl2_manual_zl) return 0;
+    return __atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED);
 }
 
 static int g_locked_fov_off = -1;
@@ -1751,7 +1755,6 @@ static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_
     float best_zoom = s_hip_fov;
     int best_off = -1;
 
-    // 1. Check if pe_hook captured an active weapon zoom FOV or zoom state
     int zst = __atomic_load_n(&g_pe_is_zoomed, __ATOMIC_RELAXED);
     if (zf >= 5.0f && zf < (s_hip_fov - 4.0f)) {
         best_zoom = zf;
@@ -1761,7 +1764,6 @@ static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_
         best_off = 0x30002;
     }
 
-    // 2. Scan WillowPlayerController (pc + 0x80..0xc00)
     for (int off = 0x80; off < 0xc00; off += 4) {
         float f = 0.0f;
         if (!safe_read(pc + off, &f, 4)) continue;
@@ -1775,7 +1777,6 @@ static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_
         }
     }
 
-    // 3. Scan PlayerCamera (cam + 0x80..0x1000)
     if (g_cam_off > 0) {
         uint64_t cam = rd64(pc + g_cam_off);
         if (cam >= 0x1000000000ull && cam < 0x8000000000ull) {
@@ -1798,9 +1799,6 @@ static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_
     g_locked_fov_off = best_off;
     return (best_off > 0) ? best_zoom : s_hip_fov;
 }
-
-static volatile int g_sniper_equipped = 0;
-static volatile int g_optic_zoom_tier = 1; // 0 = iron sights (0.62x), 1 = reflex/holo (0.48x), 2 = high-zoom scope (0.30x), 3 = sniper (0.22x)
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
@@ -1918,12 +1916,16 @@ static void pe_hook(void *obj, void *fn, void *parms, void *res) {
             char oname[80];
             if (names_get((uint64_t)(oidx - g_cheat_off), oname, sizeof oname)) {
                 if (bl2_name_has_ci(oname, "Sniper")) {
-                    __atomic_store_n(&g_sniper_equipped, 1, __ATOMIC_RELAXED);
+                    if (!__atomic_exchange_n(&g_sniper_equipped, 1, __ATOMIC_RELAXED)) {
+                        cheat_log("[bl2-weap] Sniper equipped (%s) -> release-to-fire ON", oname);
+                    }
                     __atomic_store_n(&g_optic_zoom_tier, 3, __ATOMIC_RELAXED);
                 } else if (bl2_name_has_ci(oname, "AssaultRifle") || bl2_name_has_ci(oname, "SMG") ||
                            bl2_name_has_ci(oname, "Pistol") || bl2_name_has_ci(oname, "Shotgun") ||
                            bl2_name_has_ci(oname, "Launcher")) {
-                    __atomic_store_n(&g_sniper_equipped, 0, __ATOMIC_RELAXED);
+                    if (__atomic_exchange_n(&g_sniper_equipped, 0, __ATOMIC_RELAXED)) {
+                        cheat_log("[bl2-weap] Regular gun equipped (%s) -> auto-fire ON", oname);
+                    }
                 } else if (bl2_name_has_ci(oname, "Sight_") || bl2_name_has_ci(oname, "Scope")) {
                     if (bl2_name_has_ci(oname, "None") || bl2_name_has_ci(oname, "Iron")) {
                         __atomic_store_n(&g_optic_zoom_tier, 0, __ATOMIC_RELAXED);
@@ -1941,9 +1943,6 @@ static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     }
     g_pe_orig(obj, fn, parms, res);
 }
-
-
-
 
 // 最小 ARM64 hook：目标前 16 字节搬到跳板（+ ldr x16/br 回 target+16），再在目标写 ldr x16/br 到 hook
 static int bl2_hook(uint64_t addr, void *hookfn, void **orig) {
