@@ -1724,7 +1724,7 @@ __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
 
 
 static int g_locked_fov_off = -1;
-static uint8_t g_hip_fov_mask[0x1000 / 4];
+static uint8_t g_hip_fov_mask[0x1400 / 4];
 
 static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov) {
     if (out_fn_fov) *out_fn_fov = 0.0f;
@@ -1733,24 +1733,17 @@ static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov) {
     uint64_t cam = rd64(pc + g_cam_off);
     if (cam < 0x1000000000ull || cam >= 0x8000000000ull) return 85.0f;
 
-    if (g_locked_fov_off > 0) {
-        float f = 0.0f;
-        if (safe_read(cam + g_locked_fov_off, &f, 4) && f >= 5.0f && f <= 130.0f) {
-            return f;
-        }
-        g_locked_fov_off = -1;
-        memset(g_hip_fov_mask, 0, sizeof g_hip_fov_mask);
-    }
-
+    // Continuously track which offsets equal hip-fire FOV (~85°) when unzoomed,
+    // and pick the smallest active zoomed value (5.0°..78.0°) among them when zoomed!
     float best_zoom = 85.0f;
     int best_off = -1;
-    for (int off = 0x180; off < 0xc00; off += 4) {
+    for (int off = 0x180; off < 0x1400; off += 4) {
         float f = 0.0f;
         if (!safe_read(cam + off, &f, 4)) continue;
         int idx = off >> 2;
-        if (f >= 75.0f && f <= 115.0f) {
+        if (f >= 78.0f && f <= 115.0f) {
             g_hip_fov_mask[idx] = 1;
-        } else if (g_hip_fov_mask[idx] && f >= 8.0f && f <= 72.0f && f < best_zoom) {
+        } else if (g_hip_fov_mask[idx] && f >= 5.0f && f <= 77.5f && f < best_zoom) {
             best_zoom = f;
             best_off = off;
         }
@@ -1758,11 +1751,12 @@ static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov) {
 
     if (best_off > 0) {
         g_locked_fov_off = best_off;
-        cheat_log("[bl2-fov] VERIFIED & LOCKED live Camera FOV offset=+0x%x (zoomed=%.2f)", best_off, best_zoom);
         return best_zoom;
     }
+    g_locked_fov_off = -1;
     return 85.0f;
 }
+
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
