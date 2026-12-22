@@ -1813,47 +1813,27 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         g_locked_fov_off = -1;
         memset(g_pc_hip_mask, 0, sizeof g_pc_hip_mask);
         memset(g_cam_hip_mask, 0, sizeof g_cam_hip_mask);
-        
-        cheat_log("[bl2-rot] LIVE PlayerController=0x%llx (cam=0x%llx getfov=0x%llx)",
-                  (unsigned long long)g_pc_inst,
-                  g_cam_off > 0 ? (unsigned long long)rd64(g_pc_inst + g_cam_off) : 0ull,
-                  (unsigned long long)g_fn_getfov);
+        cheat_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
         __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
 
-    float s_base_fov = 70.0f;
-    float fn_fov = 0.0f;
-    float live_fov = bl2_read_live_fov(g_pc_inst, &fn_fov, &s_base_fov);
-    __atomic_store_n(&g_is_sniper_zoom, (live_fov < 35.0f) ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_is_sniper_zoom, g_bl2_ads_held ? 1 : 0, __ATOMIC_RELAXED);
 
     dm_touch_look_add(0.0f, 0.0f, -12345.0f);
     double raw_dx = g_bl2_drain_x;
     double raw_dy = g_bl2_drain_y;
 
-    // Proportional sensitivity across all optics (iron sights, scoped pistols, rifles, snipers)
-    double zoom_ratio = (double)live_fov / (double)s_base_fov;
-    if (zoom_ratio > 1.0) zoom_ratio = 1.0;
-    if (zoom_ratio < 0.08) zoom_ratio = 0.08;
-    double fov_mult = (live_fov < (s_base_fov - 4.0f) || g_bl2_ads_held)
-                          ? __builtin_pow(zoom_ratio, 0.70)
-                          : 1.0;
-    if (fov_mult < 0.20 && (live_fov < (s_base_fov - 4.0f) || g_bl2_ads_held)) {
-        fov_mult = 0.20;
+    // Directly scale down sensitivity whenever ZL (Aim Down Sights) is held
+    static double s_ads_mult = -1.0;
+    if (s_ads_mult < 0.0) {
+        const char *ae = getenv("DM_ADS_SENS");
+        double v = (ae && *ae) ? atof(ae) : 0.42;
+        s_ads_mult = (v > 0.05 && v <= 1.0) ? v : 0.42;
     }
+    double fov_mult = g_bl2_ads_held ? s_ads_mult : 1.0;
 
-    // Rate-limited diagnostic log (once per second during swipe)
-    static uint64_t s_fov_log_ns;
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-    if ((g_bl2_ads_held || raw_dx != 0.0 || raw_dy != 0.0) && (now_ns - s_fov_log_ns) > 1000000000ull) {
-        s_fov_log_ns = now_ns;
-        cheat_log("[bl2-fov] fn_fov=%.2f off=0x%x base=%.1f live=%.2f mult=%.3f",
-                  fn_fov, g_locked_fov_off, s_base_fov, live_fov, fov_mult);
-    }
-
-    // Light smoothing on hipfire (0.15) to kill 1-px touch jitter, stronger (0.40) when zoomed in
-    double eff_smooth = (fov_mult < 0.85) ? 0.55 : 0.25;
+    // Anti-jagged micro-jitter damping (0.25 hipfire, 0.55 when aiming down sights)
+    double eff_smooth = g_bl2_ads_held ? 0.55 : 0.25;
     g_smooth_dx = g_smooth_dx * eff_smooth + raw_dx * (1.0 - eff_smooth);
     g_smooth_dy = g_smooth_dy * eff_smooth + raw_dy * (1.0 - eff_smooth);
 
@@ -1908,6 +1888,7 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         *(volatile int32_t *)(uintptr_t)(g_pc_inst + g_yaw_offs[k]) = yaw;
     }
 }
+
 
 static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     __atomic_fetch_add(&g_pe_hits, 1, __ATOMIC_RELAXED);
