@@ -746,7 +746,18 @@ Slot out_slot{};
 unsigned hist_idx = 0;
 bool have_prev = false;
 
+std::atomic<int> live_mode{-1};
+
 bool enabled() {
+    int lm = live_mode.load(std::memory_order_acquire);
+    if (lm >= 0) {
+        if (mode != lm) {
+            mode = lm;
+            if (mode == 0) have_prev = false;
+            __android_log_print(ANDROID_LOG_INFO, "dm-vulkan", "[zerofg] live mode=%d", mode);
+        }
+        return mode > 0;
+    }
     if (mode < 0) {
         const char *e = getenv("DM_ZEROFG");
         mode = (e && *e) ? std::max(0, std::min(2, atoi(e))) : 0;
@@ -754,6 +765,7 @@ bool enabled() {
     }
     return mode > 0;
 }
+
 uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags want) {
     VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(physical, &mp);
     for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
@@ -1265,8 +1277,9 @@ extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t byte
 
         VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="dm-android";ai.apiVersion=VK_API_VERSION_1_1;
 #ifdef DM_ZEROFG
-    if (zfg::enabled()) ai.apiVersion = VK_API_VERSION_1_3;
+    ai.apiVersion = VK_API_VERSION_1_3;
 #endif
+
 #ifdef DM_GAME_ETERNAL
     ai.apiVersion=VK_API_VERSION_1_2;   // [ETERNAL] descriptor indexing as core 1.2 where the device lacks the EXT name (LDPlayer)
 #endif
@@ -1389,13 +1402,21 @@ extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t byte
 #ifdef DM_ZEROFG
     VkPhysicalDeviceSynchronization2Features sync2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES};
     VkPhysicalDeviceTimelineSemaphoreFeatures tsem{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
-    if (zfg::enabled()) {
-        dext.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
-        dext.push_back(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
-        sync2.synchronization2 = VK_TRUE; sync2.pNext = draw.pNext; draw.pNext = &sync2;
-        tsem.timelineSemaphore = VK_TRUE; tsem.pNext = draw.pNext; draw.pNext = &tsem;
+    {
+        bool has_s2 = false, has_ts = false;
+        for (auto &x : available) {
+            if (!strcmp(x.extensionName, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) has_s2 = true;
+            if (!strcmp(x.extensionName, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)) has_ts = true;
+        }
+        if (has_s2 && has_ts) {
+            dext.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+            dext.push_back(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+            sync2.synchronization2 = VK_TRUE; sync2.pNext = draw.pNext; draw.pNext = &sync2;
+            tsem.timelineSemaphore = VK_TRUE; tsem.pNext = draw.pNext; draw.pNext = &tsem;
+        }
     }
 #endif
+
     VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; dc.pNext=&draw;dc.pEnabledFeatures=&features.features;dc.queueCreateInfoCount=1;dc.pQueueCreateInfos=&qc;dc.enabledExtensionCount=uint32_t(dext.size());dc.ppEnabledExtensionNames=dext.data();__android_log_print(ANDROID_LOG_INFO,"dm-vulkan","[init] vkCreateDevice: %u extensions (issue #3: init steps on disk)",unsigned(dext.size()));if((r=vkCreateDevice(physical,&dc,nullptr,&device)))return fail("vkCreateDevice",r);vkGetDeviceQueue(device,family,0,&queue);__android_log_print(ANDROID_LOG_INFO,"dm-vulkan","[init] device created; surface and swapchain next");
     for(;;){
         wait_window();
@@ -1439,4 +1460,13 @@ static void nrubwc_swapchain_report(VkDevice device,const std::vector<VkImage> &
         VkImageCompressionPropertiesEXT cp{VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_PROPERTIES_EXT};VkSubresourceLayout2KHR lay{VK_STRUCTURE_TYPE_SUBRESOURCE_LAYOUT_2_EXT};lay.pNext=&cp;
         q(device,im,&sub,&lay);if(cp.imageCompressionFlags!=VK_IMAGE_COMPRESSION_DISABLED_EXT)++on;}
     __android_log_print(ANDROID_LOG_INFO,"dm-vulkan","[nr] ubwc swapchain: %u of %zu images compressed (format %d)",on,images.size(),int(fmt));
+}
+extern "C" void dm_android_vk_set_zerofg(int mode) {
+#ifdef DM_ZEROFG
+    int m = std::max(0, std::min(2, mode));
+    zfg::live_mode.store(m, std::memory_order_release);
+    swap_dirty = true; // Recreates swapchain with 4 images when ON, or 2-3 when OFF
+#else
+    (void)mode;
+#endif
 }
