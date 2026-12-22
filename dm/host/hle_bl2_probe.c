@@ -1756,39 +1756,22 @@ static uint64_t bl2_rot_interval_ns(void) {
 }
 
 
-static float bl2_read_live_fov(uintptr_t pc, float *out_pc_fov, float *out_cam_fov) {
-    float pc_fov = 0.0f;
+static float bl2_read_live_fov(uintptr_t pc) {
     float cam_fov = 85.0f;
-    float live_fov = 85.0f;
-
-    if (pc >= 0x1000000000ull && pc < 0x2000000000ull) {
-        if (g_pc_fov_off > 0) {
-            float f = 0.0f;
-            if (safe_read(pc + g_pc_fov_off, &f, 4) && f >= 5.0f && f <= 130.0f) {
-                pc_fov = f;
-                live_fov = f;
-            }
-        }
-        if (g_cam_off > 0) {
-            uint64_t cam = rd64(pc + g_cam_off);
-            if (cam >= 0x1000000000ull && cam < 0x2000000000ull) {
-                for (int off = 0x1f0; off <= 0x420; off += 4) {
-                    float f = 0.0f;
-                    if (safe_read(cam + off, &f, 4) && f >= 5.0f && f < cam_fov) {
-                        cam_fov = f;
-                    }
+    if (pc >= 0x1000000000ull && pc < 0x2000000000ull && g_cam_off > 0) {
+        uint64_t cam = rd64(pc + g_cam_off);
+        if (cam >= 0x1000000000ull && cam < 0x2000000000ull) {
+            for (int off = 0x1f0; off <= 0x420; off += 4) {
+                float f = 0.0f;
+                if (safe_read(cam + off, &f, 4) && f >= 5.0f && f < cam_fov) {
+                    cam_fov = f;
                 }
             }
         }
-        if (live_fov >= 80.0f && cam_fov < live_fov) {
-            live_fov = cam_fov;
-        }
     }
-
-    if (out_pc_fov) *out_pc_fov = pc_fov;
-    if (out_cam_fov) *out_cam_fov = cam_fov;
-    return live_fov;
+    return cam_fov;
 }
+
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
@@ -1814,33 +1797,35 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
 
-    static float s_base_fov = 85.0f;
-    float pc_fov = 0.0f, cam_fov = 85.0f;
-    float live_fov = bl2_read_live_fov(g_pc_inst, &pc_fov, &cam_fov);
-    if (!g_bl2_ads_held && live_fov >= 70.0f && live_fov <= 120.0f) {
+        static float s_base_fov = 85.0f;
+    float live_fov = bl2_read_live_fov(g_pc_inst);
+    if (live_fov >= 75.0f && live_fov <= 120.0f) {
         s_base_fov = live_fov;
     }
-    __atomic_store_n(&g_is_sniper_zoom, (live_fov < 45.0f) ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_is_sniper_zoom, (live_fov < 35.0f) ? 1 : 0, __ATOMIC_RELAXED);
 
     dm_touch_look_add(0.0f, 0.0f, -12345.0f);
     double raw_dx = g_bl2_drain_x;
     double raw_dy = g_bl2_drain_y;
 
-    // Proportional zoom scaling across all optics (pistols, SMGs, rifles, launchers, snipers)
+    // Tuned proportional zoom curve verified from BL2 cam_fov (85° hipfire, 35°-55° rifle/pistol, 6.7°-15° sniper)
     double zoom_ratio = (double)live_fov / (double)s_base_fov;
     if (zoom_ratio > 1.0) zoom_ratio = 1.0;
-    if (zoom_ratio < 0.08) zoom_ratio = 0.08;
+    if (zoom_ratio < 0.05) zoom_ratio = 0.05;
     double fov_mult = (live_fov < (s_base_fov - 5.0f) || g_bl2_ads_held)
-                          ? __builtin_pow(zoom_ratio, 1.25)
+                          ? __builtin_pow(zoom_ratio, 0.65)
                           : 1.0;
+    if (fov_mult < 0.18 && (live_fov < (s_base_fov - 5.0f) || g_bl2_ads_held)) {
+        fov_mult = 0.18;
+    }
 
     // Rate-limited diagnostic log (once per second during ADS or touch swipe)
     static uint64_t s_fov_log_ns;
     if ((g_bl2_ads_held || raw_dx != 0.0 || raw_dy != 0.0) && (now_ns - s_fov_log_ns) > 1000000000ull) {
         s_fov_log_ns = now_ns;
-        cheat_log("[bl2-fov] ads=%d base=%.1f pc_fov(0x%x)=%.2f cam_fov=%.2f live=%.2f mult=%.3f",
-                  g_bl2_ads_held, s_base_fov, g_pc_fov_off, pc_fov, cam_fov, live_fov, fov_mult);
+        cheat_log("[bl2-fov] base=%.1f live=%.2f mult=%.3f", s_base_fov, live_fov, fov_mult);
     }
+
 
     // Automatic micro-jitter damping scaled by zoom level (0.0 on hipfire, 0.35 to 0.55 on zoomed optics)
     static double s_smooth_w = -1.0;
