@@ -514,7 +514,7 @@ static void find_array(FILE *o) {
  }
    // 只从串首开始数                
 uint64_t cnt = 1, q = lo + off + i + 8, w;
-while (cnt < 200000 && q + 8 <= hi) {
+while (cnt < 800000 && q + 8 <= hi) {
     if (q + 8 <= lo + off + n) memcpy(&w, g_pbuf + (size_t)(q - (lo + off)), 8);
     else if (!safe_read(q, &w, 8)) break;
     if (!plausible_ptr(w)) break;
@@ -522,11 +522,9 @@ while (cnt < 200000 && q + 8 <= hi) {
     q += 8;
 }
 
-
-                if (cnt >= 256) {
-   // 只有很长的串才验证：�?GNames 三万多项，且每一项都是名字条�?                    
-uint64_t okc = 0, tot = 0, q2 = lo + off + i, w2;
-                    for (uint64_t k = 0; k < cnt && tot < 64; k++, q2 += 8) {
+                    if (cnt >= 256) {
+                    uint64_t okc = 0, tot = 0, q2 = lo + off + i, w2;
+                    for (uint64_t k = 0; k < cnt && k < 2048 && tot < 64; k++, q2 += 8) {
     if (!safe_read(q2, &w2, 8)) break;
     if (!w2) continue;
     tot++;
@@ -1867,11 +1865,26 @@ static int cheat_scan(void) {
     snprintf(p, sizeof p, "%s/cheat.scan", g_dir);
     FILE *o = fopen(p, "w");
     if (!o) return 0;
-        uint64_t prev_at = g_names_at, prev_n = g_names_n;
+            uint64_t prev_at = g_names_at, prev_n = g_names_n;
     g_names_at = g_names_n = 0;
     cheat_log("扫描名字表…");
-    find_array(o);
+
+    uint64_t gn_sym = sym_exact("GNames");
+    if (!gn_sym) gn_sym = sym_at("GNames", NULL, 0);
+    if (gn_sym) {
+        uint64_t gn_data = rd64(gn_sym);
+        int32_t gn_num = rd32(gn_sym + 8);
+        if (gn_data && gn_num >= 256 && gn_num < 2000000 && plausible_ptr(gn_data)) {
+            g_names_at = gn_data;
+            g_names_n = (uint64_t)gn_num;
+        }
+    }
+
+    if (g_names_n < 256) {
+        find_array(o);
+    }
     fclose(o);
+
         if (g_names_n < 256) {
         cheat_log("找不到名字表（%llu 项）", (unsigned long long)g_names_n);
         g_names_at = prev_at; g_names_n = prev_n;
