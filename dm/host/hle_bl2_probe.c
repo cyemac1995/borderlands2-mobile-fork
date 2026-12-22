@@ -1724,53 +1724,44 @@ __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
 
 
 static int g_locked_fov_off = -1;
+static uint8_t g_hip_fov_mask[0x1000 / 4];
 
 static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov) {
-    float fn_fov = 0.0f;
-    float scan_fov = 85.0f;
+    if (out_fn_fov) *out_fn_fov = 0.0f;
+    if (pc < 0x1000000000ull || pc >= 0x8000000000ull || g_cam_off <= 0) return 85.0f;
 
-    if (pc >= 0x1000000000ull && pc < 0x8000000000ull && g_cam_off > 0) {
-        uint64_t cam = rd64(pc + g_cam_off);
-        if (cam >= 0x1000000000ull && cam < 0x8000000000ull) {
-            // 1. Call Camera::GetFOVAngle() directly via ProcessEvent (safe on game thread)
-            if (g_fn_getfov && g_proc_event) {
-                uint8_t par[16] __attribute__((aligned(16)));
-                memset(par, 0, sizeof par);
-                cheat_pe((void *)(uintptr_t)cam, (void *)(uintptr_t)g_fn_getfov, par);
-                float f = 0.0f;
-                memcpy(&f, par, 4);
-                if (f >= 5.0f && f <= 130.0f) {
-                    fn_fov = f;
-                }
-            }
+    uint64_t cam = rd64(pc + g_cam_off);
+    if (cam < 0x1000000000ull || cam >= 0x8000000000ull) return 85.0f;
 
-            // 2. Also track memory offset inside PlayerCamera as backup/verification
-            if (g_locked_fov_off > 0) {
-                float f = 0.0f;
-                if (safe_read(cam + g_locked_fov_off, &f, 4) && f >= 5.0f && f <= 130.0f) {
-                    scan_fov = f;
-                }
-            } else {
-                int best_off = -1;
-                for (int off = 0x180; off <= 0xb00; off += 4) {
-                    float f = 0.0f;
-                    if (!safe_read(cam + off, &f, 4)) continue;
-                    if (f >= 11.0f && f <= 78.0f && f < scan_fov) {
-                        scan_fov = f;
-                        best_off = off;
-                    }
-                }
-                if (best_off > 0 && scan_fov < 78.0f) {
-                    g_locked_fov_off = best_off;
-                    cheat_log("[bl2-fov] LOCKED Camera FOV offset=+0x%x (val=%.2f)", best_off, scan_fov);
-                }
-            }
+    if (g_locked_fov_off > 0) {
+        float f = 0.0f;
+        if (safe_read(cam + g_locked_fov_off, &f, 4) && f >= 5.0f && f <= 130.0f) {
+            return f;
+        }
+        g_locked_fov_off = -1;
+        memset(g_hip_fov_mask, 0, sizeof g_hip_fov_mask);
+    }
+
+    float best_zoom = 85.0f;
+    int best_off = -1;
+    for (int off = 0x180; off < 0xc00; off += 4) {
+        float f = 0.0f;
+        if (!safe_read(cam + off, &f, 4)) continue;
+        int idx = off >> 2;
+        if (f >= 75.0f && f <= 115.0f) {
+            g_hip_fov_mask[idx] = 1;
+        } else if (g_hip_fov_mask[idx] && f >= 8.0f && f <= 72.0f && f < best_zoom) {
+            best_zoom = f;
+            best_off = off;
         }
     }
 
-    if (out_fn_fov) *out_fn_fov = fn_fov;
-    if (fn_fov >= 5.0f && fn_fov <= 130.0f) return fn_fov;
-    return scan_fov;
+    if (best_off > 0) {
+        g_locked_fov_off = best_off;
+        cheat_log("[bl2-fov] VERIFIED & LOCKED live Camera FOV offset=+0x%x (zoomed=%.2f)", best_off, best_zoom);
+        return best_zoom;
+    }
+    return 85.0f;
 }
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
@@ -1786,6 +1777,8 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
         g_mirrors_done  = 0;
         g_locked_fov_off = -1;
+        memset(g_hip_fov_mask, 0, sizeof g_hip_fov_mask);
+
         cheat_log("[bl2-rot] LIVE PlayerController=0x%llx (cam=0x%llx getfov=0x%llx)",
                   (unsigned long long)g_pc_inst,
                   g_cam_off > 0 ? (unsigned long long)rd64(g_pc_inst + g_cam_off) : 0ull,
