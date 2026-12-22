@@ -371,6 +371,7 @@ static void receipt(const NpadState *s, uint32_t id, uint32_t style, uint64_t km
 
 void (*dm_pad_hook)(uint64_t, uint64_t *, int32_t *, int32_t *, int32_t *, int32_t *);
 extern volatile int g_bl2_ads_held;
+extern volatile int g_bl2_manual_zl;
 static void fill(NpadState *s, uint32_t id, uint32_t style) {
     pthread_once(&g_receipt_once, receipt_init);
     DM_PROF(0, "taps", ui_taps_step());
@@ -454,7 +455,11 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
 #else
     s->attributes = ATTR_CONNECTED;
 #endif
-    g_bl2_ads_held = (s->buttons & DM_BTN_ZL) ? 1 : 0;
+    int zl_now = (s->buttons & DM_BTN_ZL) ? 1 : 0;
+    int zr_now = (s->buttons & DM_BTN_ZR) ? 1 : 0;
+    if (!zl_now) g_bl2_manual_zl = 0;
+    else if (!zr_now) g_bl2_manual_zl = 1;
+    g_bl2_ads_held = zl_now;
     atomic_store_explicit(&g_sampled_right,(uint32_t)s->rx|((uint64_t)(uint32_t)s->ry<<32),memory_order_release);
     receipt(s, id, style, km, read_start_ns);
 }
@@ -1059,6 +1064,7 @@ static pthread_mutex_t g_bl2_tl_mu = PTHREAD_MUTEX_INITIALIZER;
 static double g_bl2_tl_px, g_bl2_tl_py;
 __attribute__((visibility("default"))) volatile double g_bl2_drain_x, g_bl2_drain_y;
 __attribute__((visibility("default"))) volatile int g_bl2_ads_held;
+__attribute__((visibility("default"))) volatile int g_bl2_manual_zl;
 
 __attribute__((visibility("default"))) int dm_touch_look_add(float dx_dp, float dy_dp, float k) {
     if (k == -12345.0f) {

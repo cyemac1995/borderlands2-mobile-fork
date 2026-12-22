@@ -1637,6 +1637,7 @@ static uint64_t g_pc_cls, g_pc_inst;
 extern int dm_touch_look_add(float dx_dp, float dy_dp, float k);
 extern volatile double g_bl2_drain_x, g_bl2_drain_y;
 extern volatile int g_bl2_ads_held;
+extern volatile int g_bl2_manual_zl;
 static double g_smooth_dx, g_smooth_dy;
 static double g_rem_p, g_rem_y;
 static int g_cam_off = -1, g_pc_fov_off = -1;
