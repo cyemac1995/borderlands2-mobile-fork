@@ -1726,16 +1726,29 @@ __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
 static int g_locked_fov_off = -1;
 static uint8_t g_pc_hip_mask[0xc00 / 4];
 static uint8_t g_cam_hip_mask[0x1000 / 4];
+static volatile float g_pe_zoom_fov = 0.0f;
+static volatile int g_pe_is_zoomed = 0;
 
 static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_fov) {
-    if (out_fn_fov) *out_fn_fov = 0.0f;
-    if (pc < 0x1000000000ull || pc >= 0x8000000000ull) return 70.0f;
+    if (out_fn_fov) *out_fn_fov = __atomic_load_n(&g_pe_zoom_fov, __ATOMIC_RELAXED);
+    if (pc < 0x1000000000ull || pc >= 0x8000000000ull) return 100.0f;
 
-    static float s_hip_fov = 70.0f;
+    static float s_hip_fov = 85.0f;
     float best_zoom = s_hip_fov;
     int best_off = -1;
 
-    // 1. Scan WillowPlayerController (pc + 0x80..0xc00): hip-fire is 60°..115° (Switch default = 70°)
+    // 1. Check if pe_hook captured an active weapon zoom FOV or zoom state
+    float zf = __atomic_load_n(&g_pe_zoom_fov, __ATOMIC_RELAXED);
+    int zst = __atomic_load_n(&g_pe_is_zoomed, __ATOMIC_RELAXED);
+    if (zf >= 5.0f && zf < (s_hip_fov - 4.0f)) {
+        best_zoom = zf;
+        best_off = 0x30001;
+    } else if (zst > 0) {
+        best_zoom = s_hip_fov * 0.45f;
+        best_off = 0x30002;
+    }
+
+    // 2. Scan WillowPlayerController (pc + 0x80..0xc00)
     for (int off = 0x80; off < 0xc00; off += 4) {
         float f = 0.0f;
         if (!safe_read(pc + off, &f, 4)) continue;
@@ -1749,7 +1762,7 @@ static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_
         }
     }
 
-    // 2. Scan PlayerCamera (cam + 0x80..0x1000)
+    // 3. Scan PlayerCamera (cam + 0x80..0x1000)
     if (g_cam_off > 0) {
         uint64_t cam = rd64(pc + g_cam_off);
         if (cam >= 0x1000000000ull && cam < 0x8000000000ull) {
@@ -1772,8 +1785,6 @@ static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_
     g_locked_fov_off = best_off;
     return (best_off > 0) ? best_zoom : s_hip_fov;
 }
-
-
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
@@ -1892,8 +1903,41 @@ static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     cheat_ai_tick();
     if (g_pc_cls && obj && *(uint64_t *)((uintptr_t)obj + 0x50) == g_pc_cls) {
         uintptr_t pc = (uintptr_t)obj;
-        if (pc >= 0x1000000000ull && pc < 0x8000000000ull && rd64(pc + 0x40) != 0 && g_pc_inst != pc) {
+        if (pc >= 0x1000000000ull && pc < 0x8000000000ull && *(uint64_t *)(pc + 0x40) != 0 && g_pc_inst != pc) {
             bl2_apply_direct_touch_look(obj);
+        }
+    }
+    // Fast in-memory UFunction name check (zero syscalls) to catch all weapon/scope zoom calls
+    if (fn && g_names_n >= 256) {
+        int32_t fidx = *(int32_t *)((uintptr_t)fn + 0x48);
+        if (fidx >= g_cheat_off) {
+            char fname[80];
+            if (names_get((uint64_t)(fidx - g_cheat_off), fname, sizeof fname)) {
+                if (bl2_name_has_ci(fname, "Zoom") || bl2_name_has_ci(fname, "Sight") || bl2_name_has_ci(fname, "Scope")) {
+                    static uint64_t s_zlog_ns;
+                    struct timespec zts; clock_gettime(CLOCK_MONOTONIC, &zts);
+                    uint64_t znow = (uint64_t)zts.tv_sec * 1000000000ull + (uint64_t)zts.tv_nsec;
+                    if (znow - s_zlog_ns > 500000000ull) {
+                        s_zlog_ns = znow;
+                        float p0 = 0.0f;
+                        if (parms) safe_read((uintptr_t)parms, &p0, 4);
+                        cheat_log("[bl2-zoom-fn] fn=%s obj=0x%llx p0=%.2f",
+                                  fname, (unsigned long long)(uintptr_t)obj, p0);
+                    }
+                    if (bl2_name_has_ci(fname, "Stop") || bl2_name_has_ci(fname, "Out") || bl2_name_has_ci(fname, "End") || bl2_name_has_ci(fname, "Unzoom")) {
+                        __atomic_store_n(&g_pe_is_zoomed, 0, __ATOMIC_RELAXED);
+                        __atomic_store_n(&g_pe_zoom_fov, 0.0f, __ATOMIC_RELAXED);
+                    } else if (bl2_name_has_ci(fname, "Start") || bl2_name_has_ci(fname, "In") || bl2_name_has_ci(fname, "Begin") || bl2_name_has_ci(fname, "Zoom")) {
+                        __atomic_store_n(&g_pe_is_zoomed, 1, __ATOMIC_RELAXED);
+                        if (parms) {
+                            float p0 = 0.0f;
+                            if (safe_read((uintptr_t)parms, &p0, 4) && p0 >= 5.0f && p0 <= 75.0f) {
+                                __atomic_store_n(&g_pe_zoom_fov, p0, __ATOMIC_RELAXED);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     g_pe_orig(obj, fn, parms, res);
