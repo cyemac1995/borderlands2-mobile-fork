@@ -1724,38 +1724,51 @@ __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
 
 
 static int g_locked_fov_off = -1;
-static uint8_t g_hip_fov_mask[0x1400 / 4];
+static uint8_t g_pc_hip_mask[0xa00 / 4];
+static uint8_t g_cam_hip_mask[0xc00 / 4];
 
 static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov) {
     if (out_fn_fov) *out_fn_fov = 0.0f;
-    if (pc < 0x1000000000ull || pc >= 0x8000000000ull || g_cam_off <= 0) return 85.0f;
+    if (pc < 0x1000000000ull || pc >= 0x8000000000ull) return 85.0f;
 
-    uint64_t cam = rd64(pc + g_cam_off);
-    if (cam < 0x1000000000ull || cam >= 0x8000000000ull) return 85.0f;
-
-    // Continuously track which offsets equal hip-fire FOV (~85°) when unzoomed,
-    // and pick the smallest active zoomed value (5.0°..78.0°) among them when zoomed!
     float best_zoom = 85.0f;
     int best_off = -1;
-    for (int off = 0x180; off < 0x1400; off += 4) {
+
+    // 1. Scan WillowPlayerController (pc + 0x100..0xa00) for hip-fire (78..115) -> zoomed (5..77.5)
+    for (int off = 0x100; off < 0xa00; off += 4) {
         float f = 0.0f;
-        if (!safe_read(cam + off, &f, 4)) continue;
+        if (!safe_read(pc + off, &f, 4)) continue;
         int idx = off >> 2;
         if (f >= 78.0f && f <= 115.0f) {
-            g_hip_fov_mask[idx] = 1;
-        } else if (g_hip_fov_mask[idx] && f >= 5.0f && f <= 77.5f && f < best_zoom) {
+            g_pc_hip_mask[idx] = 1;
+        } else if (g_pc_hip_mask[idx] && f >= 5.0f && f <= 77.5f && f < best_zoom) {
             best_zoom = f;
-            best_off = off;
+            best_off = 0x10000 | off; // High bit 0x10000 = found on PlayerController
         }
     }
 
-    if (best_off > 0) {
-        g_locked_fov_off = best_off;
-        return best_zoom;
+    // 2. Scan PlayerCamera (cam + 0x100..0xc00) as well
+    if (g_cam_off > 0) {
+        uint64_t cam = rd64(pc + g_cam_off);
+        if (cam >= 0x1000000000ull && cam < 0x8000000000ull) {
+            for (int off = 0x100; off < 0xc00; off += 4) {
+                float f = 0.0f;
+                if (!safe_read(cam + off, &f, 4)) continue;
+                int idx = off >> 2;
+                if (f >= 78.0f && f <= 115.0f) {
+                    g_cam_hip_mask[idx] = 1;
+                } else if (g_cam_hip_mask[idx] && f >= 5.0f && f <= 77.5f && f < best_zoom) {
+                    best_zoom = f;
+                    best_off = 0x20000 | off; // High bit 0x20000 = found on PlayerCamera
+                }
+            }
+        }
     }
-    g_locked_fov_off = -1;
-    return 85.0f;
+
+    g_locked_fov_off = best_off;
+    return (best_off > 0) ? best_zoom : 85.0f;
 }
+
 
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
@@ -1771,8 +1784,9 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
         g_mirrors_done  = 0;
         g_locked_fov_off = -1;
-        memset(g_hip_fov_mask, 0, sizeof g_hip_fov_mask);
-
+        memset(g_pc_hip_mask, 0, sizeof g_pc_hip_mask);
+        memset(g_cam_hip_mask, 0, sizeof g_cam_hip_mask);
+        
         cheat_log("[bl2-rot] LIVE PlayerController=0x%llx (cam=0x%llx getfov=0x%llx)",
                   (unsigned long long)g_pc_inst,
                   g_cam_off > 0 ? (unsigned long long)rd64(g_pc_inst + g_cam_off) : 0ull,
@@ -1815,7 +1829,7 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
     }
 
     // Light smoothing on hipfire (0.15) to kill 1-px touch jitter, stronger (0.40) when zoomed in
-    double eff_smooth = (fov_mult < 0.85) ? 0.40 : 0.15;
+    double eff_smooth = (fov_mult < 0.85) ? 0.55 : 0.25;
     g_smooth_dx = g_smooth_dx * eff_smooth + raw_dx * (1.0 - eff_smooth);
     g_smooth_dy = g_smooth_dy * eff_smooth + raw_dy * (1.0 - eff_smooth);
 
