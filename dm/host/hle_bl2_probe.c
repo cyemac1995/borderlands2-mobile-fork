@@ -1798,6 +1798,9 @@ static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_
     return (best_off > 0) ? best_zoom : s_hip_fov;
 }
 
+static volatile int g_sniper_equipped = 0;
+static volatile int g_optic_zoom_tier = 1; // 0 = iron sights (0.62x), 1 = reflex/holo (0.48x), 2 = high-zoom scope (0.30x), 3 = sniper (0.22x)
+
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
     if (__atomic_load_n(&g_rot_ready, __ATOMIC_ACQUIRE) != 1) return;
@@ -1817,23 +1820,31 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
 
-    __atomic_store_n(&g_is_sniper_zoom, g_bl2_ads_held ? 1 : 0, __ATOMIC_RELAXED);
+    int is_sniper_ads = (g_bl2_ads_held && __atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED)) ? 1 : 0;
+    __atomic_store_n(&g_is_sniper_zoom, is_sniper_ads, __ATOMIC_RELAXED);
 
     dm_touch_look_add(0.0f, 0.0f, -12345.0f);
     double raw_dx = g_bl2_drain_x;
     double raw_dy = g_bl2_drain_y;
 
-    // Directly scale down sensitivity whenever ZL (Aim Down Sights) is held
-    static double s_ads_mult = -1.0;
-    if (s_ads_mult < 0.0) {
+    // Dynamic ADS sensitivity by optic magnification tier (iron sights vs reflex vs high-zoom scope vs sniper)
+    double fov_mult = 1.0;
+    if (g_bl2_ads_held) {
         const char *ae = getenv("DM_ADS_SENS");
-        double v = (ae && *ae) ? atof(ae) : 0.42;
-        s_ads_mult = (v > 0.05 && v <= 1.0) ? v : 0.42;
+        if (ae && *ae && atof(ae) > 0.05) {
+            fov_mult = atof(ae);
+        } else if (is_sniper_ads) {
+            fov_mult = 0.22; // Sniper rifle scope
+        } else {
+            int tier = __atomic_load_n(&g_optic_zoom_tier, __ATOMIC_RELAXED);
+            if (tier == 0)      fov_mult = 0.62; // Iron sights / no scope
+            else if (tier == 2) fov_mult = 0.30; // High-zoom scope on pistol, SMG, rifle, or launcher
+            else                fov_mult = 0.46; // Standard reflex / holo sight
+        }
     }
-    double fov_mult = g_bl2_ads_held ? s_ads_mult : 1.0;
 
-    // Anti-jagged micro-jitter damping (0.25 hipfire, 0.55 when aiming down sights)
-    double eff_smooth = g_bl2_ads_held ? 0.55 : 0.25;
+    // Anti-jagged micro-jitter damping scaled by zoom level
+    double eff_smooth = !g_bl2_ads_held ? 0.25 : (fov_mult <= 0.32 ? 0.60 : 0.45);
     g_smooth_dx = g_smooth_dx * eff_smooth + raw_dx * (1.0 - eff_smooth);
     g_smooth_dy = g_smooth_dy * eff_smooth + raw_dy * (1.0 - eff_smooth);
 
@@ -1889,7 +1900,6 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
     }
 }
 
-
 static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     __atomic_fetch_add(&g_pe_hits, 1, __ATOMIC_RELAXED);
     cheat_drain();
@@ -1900,34 +1910,29 @@ static void pe_hook(void *obj, void *fn, void *parms, void *res) {
             bl2_apply_direct_touch_look(obj);
         }
     }
-    // Fast in-memory UFunction name check (zero syscalls) to catch all weapon/scope zoom calls
-    if (fn && g_names_n >= 256) {
-        int32_t fidx = *(int32_t *)((uintptr_t)fn + 0x48);
-        if (fidx >= g_cheat_off) {
-            char fname[80];
-            if (names_get((uint64_t)(fidx - g_cheat_off), fname, sizeof fname)) {
-                if (bl2_name_has_ci(fname, "Zoom") || bl2_name_has_ci(fname, "Sight") || bl2_name_has_ci(fname, "Scope")) {
-                    static uint64_t s_zlog_ns;
-                    struct timespec zts; clock_gettime(CLOCK_MONOTONIC, &zts);
-                    uint64_t znow = (uint64_t)zts.tv_sec * 1000000000ull + (uint64_t)zts.tv_nsec;
-                    if (znow - s_zlog_ns > 500000000ull) {
-                        s_zlog_ns = znow;
-                        float p0 = 0.0f;
-                        if (parms) safe_read((uintptr_t)parms, &p0, 4);
-                        cheat_log("[bl2-zoom-fn] fn=%s obj=0x%llx p0=%.2f",
-                                  fname, (unsigned long long)(uintptr_t)obj, p0);
-                    }
-                    if (bl2_name_has_ci(fname, "Stop") || bl2_name_has_ci(fname, "Out") || bl2_name_has_ci(fname, "End") || bl2_name_has_ci(fname, "Unzoom")) {
-                        __atomic_store_n(&g_pe_is_zoomed, 0, __ATOMIC_RELAXED);
-                        bl2_set_pe_zoom_fov(0.0f);
-                    } else if (bl2_name_has_ci(fname, "Start") || bl2_name_has_ci(fname, "In") || bl2_name_has_ci(fname, "Begin") || bl2_name_has_ci(fname, "Zoom")) {
-                        __atomic_store_n(&g_pe_is_zoomed, 1, __ATOMIC_RELAXED);
-                        if (parms) {
-                            float p0 = 0.0f;
-                            if (safe_read((uintptr_t)parms, &p0, 4) && p0 >= 5.0f && p0 <= 75.0f) {
-                                bl2_set_pe_zoom_fov(p0);
-                            }
-                        }
+    // Track active weapon class and equipped optic/sight part in real time (zero syscalls)
+    if (obj && g_names_n >= 256) {
+        int32_t oidx = *(int32_t *)((uintptr_t)obj + 0x48);
+        if (oidx >= g_cheat_off) {
+            char oname[80];
+            if (names_get((uint64_t)(oidx - g_cheat_off), oname, sizeof oname)) {
+                if (bl2_name_has_ci(oname, "Sniper")) {
+                    __atomic_store_n(&g_sniper_equipped, 1, __ATOMIC_RELAXED);
+                    __atomic_store_n(&g_optic_zoom_tier, 3, __ATOMIC_RELAXED);
+                } else if (bl2_name_has_ci(oname, "AssaultRifle") || bl2_name_has_ci(oname, "SMG") ||
+                           bl2_name_has_ci(oname, "Pistol") || bl2_name_has_ci(oname, "Shotgun") ||
+                           bl2_name_has_ci(oname, "Launcher")) {
+                    __atomic_store_n(&g_sniper_equipped, 0, __ATOMIC_RELAXED);
+                } else if (bl2_name_has_ci(oname, "Sight_") || bl2_name_has_ci(oname, "Scope")) {
+                    if (bl2_name_has_ci(oname, "None") || bl2_name_has_ci(oname, "Iron")) {
+                        __atomic_store_n(&g_optic_zoom_tier, 0, __ATOMIC_RELAXED);
+                    } else if (bl2_name_has_ci(oname, "Jakobs") || bl2_name_has_ci(oname, "Hyperion") ||
+                               bl2_name_has_ci(oname, "Maliwan") || bl2_name_has_ci(oname, "Vladof") ||
+                               bl2_name_has_ci(oname, "Torgue") || bl2_name_has_ci(oname, "Zoom") ||
+                               bl2_name_has_ci(oname, "Scope")) {
+                        __atomic_store_n(&g_optic_zoom_tier, 2, __ATOMIC_RELAXED);
+                    } else {
+                        __atomic_store_n(&g_optic_zoom_tier, 1, __ATOMIC_RELAXED);
                     }
                 }
             }
@@ -1935,6 +1940,7 @@ static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     }
     g_pe_orig(obj, fn, parms, res);
 }
+
 
 
 
