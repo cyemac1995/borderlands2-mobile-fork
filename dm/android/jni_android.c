@@ -1091,16 +1091,29 @@ JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeSetOpmode(JNIEnv 
 void dm_android_vk_set_zerofg(int mode);
 void nvn_pace_set_hz(int hz) __attribute__((weak));
 
+void dm_android_vk_set_zerofg(int mode);
+static _Atomic int g_live_fps = 0;
+
+int dm_fps_setting(void) {
+    int f = atomic_load(&g_live_fps);
+    if (f == 30 || f == 60) return f;
+    const char *z = getenv("DM_ZEROFG");
+    if (z && atoi(z) == 1) return 30;
+    const char *e = getenv("DM_PRESENT_MAX_HZ");
+    return (e && atoi(e) == 30) ? 30 : 60;
+}
+
 JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeSetLiveFpsZeroFg(JNIEnv *env, jclass cls, jint fps, jint zfg) {
     (void)env; (void)cls;
-    int eff_fps = (zfg == 1) ? 30 : (zfg == 2 ? 60 : fps);
+    int eff_fps = (zfg == 1) ? 30 : (zfg == 2 ? 60 : (fps == 30 ? 30 : 60));
+    atomic_store(&g_live_fps, eff_fps);
     char b_fps[16], b_zfg[16];
     snprintf(b_fps, sizeof b_fps, "%d", eff_fps);
     snprintf(b_zfg, sizeof b_zfg, "%d", zfg);
     setenv("DM_PRESENT_MAX_HZ", b_fps, 1);
     setenv("DM_FPS", b_fps, 1);
     setenv("DM_ZEROFG", b_zfg, 1);
-    if (nvn_pace_set_hz) nvn_pace_set_hz(eff_fps);
     dm_android_vk_set_zerofg(zfg);
     LOG("[java] live fps=%d zfg=%d (effective cap=%d Hz)", fps, zfg, eff_fps);
 }
+
