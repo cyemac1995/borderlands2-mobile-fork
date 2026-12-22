@@ -1722,15 +1722,28 @@ __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
     return __atomic_load_n(&g_is_sniper_zoom, __ATOMIC_RELAXED);
 }
 
-
 static int g_locked_fov_off = -1;
 static uint8_t g_pc_hip_mask[0xc00 / 4];
 static uint8_t g_cam_hip_mask[0x1000 / 4];
-static volatile float g_pe_zoom_fov = 0.0f;
+static volatile uint32_t g_pe_zoom_fov_bits = 0;
 static volatile int g_pe_is_zoomed = 0;
 
+static float bl2_get_pe_zoom_fov(void) {
+    uint32_t b = __atomic_load_n(&g_pe_zoom_fov_bits, __ATOMIC_RELAXED);
+    float f = 0.0f;
+    memcpy(&f, &b, 4);
+    return f;
+}
+
+static void bl2_set_pe_zoom_fov(float f) {
+    uint32_t b = 0;
+    memcpy(&b, &f, 4);
+    __atomic_store_n(&g_pe_zoom_fov_bits, b, __ATOMIC_RELAXED);
+}
+
 static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_fov) {
-    if (out_fn_fov) *out_fn_fov = __atomic_load_n(&g_pe_zoom_fov, __ATOMIC_RELAXED);
+    float zf = bl2_get_pe_zoom_fov();
+    if (out_fn_fov) *out_fn_fov = zf;
     if (pc < 0x1000000000ull || pc >= 0x8000000000ull) return 100.0f;
 
     static float s_hip_fov = 85.0f;
@@ -1738,7 +1751,6 @@ static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_
     int best_off = -1;
 
     // 1. Check if pe_hook captured an active weapon zoom FOV or zoom state
-    float zf = __atomic_load_n(&g_pe_zoom_fov, __ATOMIC_RELAXED);
     int zst = __atomic_load_n(&g_pe_is_zoomed, __ATOMIC_RELAXED);
     if (zf >= 5.0f && zf < (s_hip_fov - 4.0f)) {
         best_zoom = zf;
@@ -1809,7 +1821,7 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
 
-        float s_base_fov = 70.0f;
+    float s_base_fov = 70.0f;
     float fn_fov = 0.0f;
     float live_fov = bl2_read_live_fov(g_pc_inst, &fn_fov, &s_base_fov);
     __atomic_store_n(&g_is_sniper_zoom, (live_fov < 35.0f) ? 1 : 0, __ATOMIC_RELAXED);
@@ -1926,13 +1938,13 @@ static void pe_hook(void *obj, void *fn, void *parms, void *res) {
                     }
                     if (bl2_name_has_ci(fname, "Stop") || bl2_name_has_ci(fname, "Out") || bl2_name_has_ci(fname, "End") || bl2_name_has_ci(fname, "Unzoom")) {
                         __atomic_store_n(&g_pe_is_zoomed, 0, __ATOMIC_RELAXED);
-                        __atomic_store_n(&g_pe_zoom_fov, 0.0f, __ATOMIC_RELAXED);
+                        bl2_set_pe_zoom_fov(0.0f);
                     } else if (bl2_name_has_ci(fname, "Start") || bl2_name_has_ci(fname, "In") || bl2_name_has_ci(fname, "Begin") || bl2_name_has_ci(fname, "Zoom")) {
                         __atomic_store_n(&g_pe_is_zoomed, 1, __ATOMIC_RELAXED);
                         if (parms) {
                             float p0 = 0.0f;
                             if (safe_read((uintptr_t)parms, &p0, 4) && p0 >= 5.0f && p0 <= 75.0f) {
-                                __atomic_store_n(&g_pe_zoom_fov, p0, __ATOMIC_RELAXED);
+                                bl2_set_pe_zoom_fov(p0);
                             }
                         }
                     }
