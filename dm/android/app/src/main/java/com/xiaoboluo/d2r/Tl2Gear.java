@@ -57,7 +57,7 @@ final class Tl2Gear {
         if (!DmActivity.BL2) l.add(stretchLoading());   // [BL2] 加载画面拉伸是 DOS2/TL2 的，BL2 无效，不再显示
         // TL2 mods: their own row in the pause menu (DmActivity.portRows -> Tl2Gear.showMods), not a gear section
         if (!DmActivity.BL2) l.add(GearPages.sharpen());   // [BL2] 锐化已经放进「图形」页，这里不再重复
-        l.add(GearPages.fpsLimit(FPS_LIMITS, 60)); l.add(note(R.string.d3_fps_note));
+                l.add(bl2FpsLimit()); l.add(note(R.string.d3_fps_note));
         if (DmActivity.BL2) l.add(bl2ZeroFg());
 		if (DmActivity.BL2) l.add(bl2ZeroFgLatency());
         if (DmActivity.BL2) l.add(bl2SwipeSmooth());
@@ -765,29 +765,59 @@ final class Tl2Gear {
                .putInt("tl2_mod", GearSettings.picked(mod));
         }
     }
-     // ---- [BL2] ZeroFG Frame Generation (next launch; DM_ZEROFG=0 off, 1 = 2x 30->60 FPS, 2 = 2x 60->120 FPS)
+  static int bl2PendingFps = 60;
+ static int bl2PendingZfg = 0;
+
+ // ---- [BL2] Live 30 / 60 FPS Limit (takes effect immediately without restart)
+ static GearSettings.Section bl2FpsLimit() {
+     return new GearSettings.Section() {
+         RadioGroup r;
+         public void build(GearSettings g, LinearLayout box) {
+             bl2PendingFps = g.gamePrefs().getInt("fps_limit", 60) == 30 ? 30 : 60;
+             g.heading(box, g.whenKey("gear_fps_limit", true));
+             r = g.radios(box, new String[] {"30", "60"}, bl2PendingFps == 30 ? 0 : 1, true);
+         }
+         public void save(GearSettings g, SharedPreferences.Editor game, SharedPreferences.Editor pad) {
+             bl2PendingFps = GearSettings.picked(r) == 0 ? 30 : 60;
+             game.putInt("fps_limit", bl2PendingFps);
+         }
+         public void env(GearSettings g) throws ErrnoException {
+             int fps = g.gamePrefs().getInt("fps_limit", 60) == 30 ? 30 : 60;
+             int zfg = g.gamePrefs().getInt("zerofg_mode", 0);
+             Os.setenv("DM_PRESENT_MAX_HZ", String.valueOf(zfg == 1 ? 30 : fps), true);
+         }
+     };
+ }
+
+ // ---- [BL2] ZeroFG Frame Generation (live toggle; DM_ZEROFG=0 off, 1 = 2x 30->60 FPS, 2 = 2x 60->120 FPS)
  static GearSettings.Section bl2ZeroFg() {
      return new GearSettings.Section() {
-         RadioGroup r;                  
+         RadioGroup r;
          public void build(GearSettings g, LinearLayout box) {
-             g.heading(box, g.when("Frame Generation (ZeroFG)", false));
+             bl2PendingZfg = Math.max(0, Math.min(2, g.gamePrefs().getInt("zerofg_mode", 0)));
+             g.heading(box, g.when("Frame Generation (ZeroFG)", true));
              r = g.radios(box, new String[] {
                  "Off (Native rendering)",
                  "2x: 30 → 60 FPS (Recommended, low heat)",
                  "2x: 60 → 120 FPS (Requires 120 Hz)"
-             }, Math.max(0, Math.min(2, g.gamePrefs().getInt("zerofg_mode", 0))), false);
+             }, bl2PendingZfg, false);
              g.note(box, "Interpolates intermediate frames on a dedicated Vulkan 1.3 queue. 30 → 60 FPS locks base cadence to 30 FPS for smooth 60 FPS output with low heat.");
          }
          public void save(GearSettings g, SharedPreferences.Editor game, SharedPreferences.Editor pad) {
-             game.putInt("zerofg_mode", GearSettings.picked(r));
+             bl2PendingZfg = GearSettings.picked(r);
+             game.putInt("zerofg_mode", bl2PendingZfg);
+             if (g.a instanceof DmActivity && ((DmActivity) g.a).libraryLoaded()) {
+                 DmActivity.nativeSetLiveFpsZeroFg(bl2PendingFps, bl2PendingZfg);
+             }
          }
-                  public void env(GearSettings g) throws ErrnoException {
+         public void env(GearSettings g) throws ErrnoException {
              int m = g.gamePrefs().getInt("zerofg_mode", 0);
              Os.setenv("DM_ZEROFG", String.valueOf(m), true);
              if (m == 1) Os.setenv("DM_PRESENT_MAX_HZ", "30", true);
          }
      };
  }
+
 
  // ---- [BL2] ZeroFG Input Latency Mode (0 = Ultra-Low Latency MAILBOX + 1-slot queue, 1 = Balanced, 2 = Smooth FIFO)
  static GearSettings.Section bl2ZeroFgLatency() {

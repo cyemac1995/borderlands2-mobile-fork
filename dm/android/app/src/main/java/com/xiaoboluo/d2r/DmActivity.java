@@ -64,6 +64,7 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     static native int nativeStart(String filesDir, String extDir, String romfsSrc, String lang);
     static native void nativeSurface(Object surface, int w, int h);
     static native void nativeRefresh(float hz);
+    static native void nativeSetLiveFpsZeroFg(int fps, int zfg);
     static native void nativeFrameStats(float[] out);   // [DOOM] {fps, mean ms, max ms, GPU ms} over the last 0.5 s
     static native void nativeTouch(int n, int[] ids, float[] xs, float[] ys);
     static native boolean nativeTl2UiTap(float x, float y);   // [TL2] hle_tl2_ui.c: tap on a console menu item (picture fractions); false = not taken
