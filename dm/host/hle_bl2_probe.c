@@ -1642,6 +1642,8 @@ static double g_rem_p, g_rem_y;
 static int g_cam_off = -1, g_pc_fov_off = -1;
 static uint64_t g_fn_getfov;
 
+static volatile int g_rot_ready;
+
 static void bl2_find_turn_offsets(void) {
     for (int32_t i = 0; i < g_gobj_num; i++) {
         uint64_t o = rd64(g_gobj_data + (uint64_t)i * 8);
@@ -1652,15 +1654,14 @@ static void bl2_find_turn_offsets(void) {
         }
         int esz = (int)rd32(o + 0x6c);
         int off = (int)rd32(o + 0x7c);
-             if (g_cam_off < 0 && esz == 8 && off >= 0x200 && off < 0x1000 && cheat_name_is(o, "PlayerCamera")) {
-         g_cam_off = off;
-         cheat_log("[bl2-rot] LOCKED PlayerCamera @+0x%x", g_cam_off);
-     } else if (g_pc_fov_off < 0 && esz == 4 && off >= 0x200 && off < 0x800 &&
-                (cheat_name_is(o, "DesiredFOV") || cheat_name_is(o, "FOVAngle"))) {
-         g_pc_fov_off = off;
-         cheat_log("[bl2-rot] LOCKED PC.FOV @+0x%x", g_pc_fov_off);
-     }
-
+        if (g_cam_off < 0 && esz == 8 && off >= 0x200 && off < 0x1000 && cheat_name_is(o, "PlayerCamera")) {
+            g_cam_off = off;
+            cheat_log("[bl2-rot] LOCKED PlayerCamera @+0x%x", g_cam_off);
+        } else if (g_pc_fov_off < 0 && esz == 4 && off >= 0x200 && off < 0x800 &&
+                   (cheat_name_is(o, "DesiredFOV") || cheat_name_is(o, "FOVAngle"))) {
+            g_pc_fov_off = off;
+            cheat_log("[bl2-rot] LOCKED PC.FOV @+0x%x", g_pc_fov_off);
+        }
     }
     uint64_t cam_cls = cheat_class_with_member("Camera", "GetFOVAngle");
     if (!cam_cls) cam_cls = cheat_class_with_member("PlayerCamera", "GetFOVAngle");
@@ -1668,7 +1669,52 @@ static void bl2_find_turn_offsets(void) {
         g_fn_getfov = cheat_member(cam_cls, "GetFOVAngle", NULL);
         if (g_fn_getfov) cheat_log("[bl2-rot] LOCKED GetFOVAngle=0x%llx", (unsigned long long)g_fn_getfov);
     }
+    if (g_pc_cls) {
+        __atomic_store_n(&g_rot_ready, 1, __ATOMIC_RELEASE);
+    }
 }
+
+// Standalone 1:1 touch initialization (never depends on WillowCheatManager or cheat state)
+static int bl2_rot_init_standalone(void) {
+    if (__atomic_load_n(&g_rot_ready, __ATOMIC_ACQUIRE)) return 1;
+    g_mbase = (uint64_t)g_mod[0].base;
+    g_mend = g_mbase + g_mod[0].size;
+    if (!read_maps()) return 0;
+
+    if (g_names_n < 256) {
+        uint64_t gn_sym = sym_exact("GNames");
+        if (!gn_sym) gn_sym = sym_at("GNames", NULL, 0);
+        if (gn_sym) {
+            uint64_t gn_data = rd64(gn_sym);
+            int32_t gn_num = rd32(gn_sym + 8);
+            if (gn_data && gn_num >= 256 && gn_num < 2000000 && plausible_ptr(gn_data)) {
+                g_names_at = gn_data;
+                g_names_n = (uint64_t)gn_num;
+            }
+        }
+        if (g_names_n < 256) {
+            FILE *null_o = fopen("/dev/null", "w");
+            if (null_o) { find_array(null_o); fclose(null_o); }
+        }
+        if (g_names_n >= 256) {
+            g_names_n = names_extend(g_names_at, g_names_n);
+        }
+    }
+    if (g_names_n < 256) return 0;
+
+    if (!g_gobj_sym) g_gobj_sym = sym_at("GObjObjects", NULL, 0);
+    if (!g_gobj_sym) return 0;
+    g_gobj_data = rd64(g_gobj_sym);
+    g_gobj_num = rd32(g_gobj_sym + 8);
+    if (!g_gobj_data || g_gobj_num <= 0) return 0;
+
+    for (int k = 0; k < 2 && !g_pc_cls; k++) {
+        g_cheat_off = k ? 0 : 3000;
+        bl2_find_turn_offsets();
+    }
+    return __atomic_load_n(&g_rot_ready, __ATOMIC_ACQUIRE);
+}
+
 
 static volatile int g_is_sniper_zoom;
 
@@ -1678,54 +1724,88 @@ __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
 
 static uint64_t g_last_rot_ns;
 
+static uint64_t bl2_rot_interval_ns(void) {
+    static int s_last_hz = 0;
+    static uint64_t s_interval_ns = 15500000ull;
+
+    int target_hz = 60;
+    const char *fps_env = getenv("DM_FPS");
+    if (!fps_env || !*fps_env) fps_env = getenv("DM_TARGET_FPS");
+    if (!fps_env || !*fps_env) fps_env = getenv("DM_MAX_FPS");
+    if (fps_env && *fps_env) {
+        int v = atoi(fps_env);
+        if (v >= 110) target_hz = 120;
+        else if (v >= 50) target_hz = 60;
+        else if (v >= 25) target_hz = 30;
+    }
+
+    const char *zfg = getenv("DM_ZEROFG");
+    if (target_hz == 30 && zfg && atoi(zfg) > 0) {
+        target_hz = 60;
+    }
+
+    if (target_hz != s_last_hz) {
+        s_last_hz = target_hz;
+        if (target_hz >= 120) s_interval_ns = 7500000ull;
+        else if (target_hz <= 30) s_interval_ns = 31000000ull;
+        else s_interval_ns = 15500000ull;
+        cheat_log("[bl2-rot] touch poll interval=%llu ns (~%d Hz)",
+                  (unsigned long long)s_interval_ns, target_hz);
+    }
+    return s_interval_ns;
+}
+
+
+static float bl2_read_live_fov(uintptr_t pc, float *out_pc_fov, float *out_cam_fov) {
+    float pc_fov = 0.0f;
+    float cam_fov = 85.0f;
+    float live_fov = 85.0f;
+
+    if (pc >= 0x1000000000ull && pc < 0x2000000000ull) {
+        if (g_pc_fov_off > 0) {
+            float f = 0.0f;
+            if (safe_read(pc + g_pc_fov_off, &f, 4) && f >= 5.0f && f <= 130.0f) {
+                pc_fov = f;
+                live_fov = f;
+            }
+        }
+        if (g_cam_off > 0) {
+            uint64_t cam = rd64(pc + g_cam_off);
+            if (cam >= 0x1000000000ull && cam < 0x2000000000ull) {
+                for (int off = 0x1f0; off <= 0x420; off += 4) {
+                    float f = 0.0f;
+                    if (safe_read(cam + off, &f, 4) && f >= 5.0f && f < cam_fov) {
+                        cam_fov = f;
+                    }
+                }
+            }
+        }
+        if (live_fov >= 80.0f && cam_fov < live_fov) {
+            live_fov = cam_fov;
+        }
+    }
+
+    if (out_pc_fov) *out_pc_fov = pc_fov;
+    if (out_cam_fov) *out_cam_fov = cam_fov;
+    return live_fov;
+}
+
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
-    if (__atomic_load_n(&g_cheat_state, __ATOMIC_ACQUIRE) != 1) return;
+    if (__atomic_load_n(&g_rot_ready, __ATOMIC_ACQUIRE) != 1) return;
+
 
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-    if (g_last_rot_ns && (now_ns - g_last_rot_ns) < 15500000ull) return;
+    uint64_t interval_ns = bl2_rot_interval_ns();
+    if (g_last_rot_ns && (now_ns - g_last_rot_ns) < interval_ns) return;
     g_last_rot_ns = now_ns;
 
-    dm_touch_look_add(0.0f, 0.0f, -12345.0f);
-    double raw_dx = g_bl2_drain_x;
-    double raw_dy = g_bl2_drain_y;
+    uintptr_t pc = (uintptr_t)live_pc;
+    if (pc < 0x1000000000ull || pc >= 0x2000000000ull || rd64(pc + 0x40) == 0) return;
 
-    static double s_smooth_w = -1.0;
-    if (s_smooth_w < 0.0) {
-        const char *se = getenv("DM_SWIPE_SMOOTH");
-        double pct = (se && *se) ? atof(se) : 0.0;
-        if (pct < 0.0) pct = 0.0;
-        if (pct > 50.0) pct = 50.0;
-        s_smooth_w = pct / 100.0;
-    }
-    g_smooth_dx = g_smooth_dx * s_smooth_w + raw_dx * (1.0 - s_smooth_w);
-    g_smooth_dy = g_smooth_dy * s_smooth_w + raw_dy * (1.0 - s_smooth_w);
-
-    if (g_smooth_dx == 0.0 && g_smooth_dy == 0.0) {
-        if (!g_bl2_ads_held) {
-            if (__atomic_load_n(&g_is_sniper_zoom, __ATOMIC_RELAXED) != 0)
-                __atomic_store_n(&g_is_sniper_zoom, 0, __ATOMIC_RELAXED);
-            return;
-        }
-        if (g_pc_inst >= 0x1040000000ull && g_pc_inst < 0x1a00000000ull && g_cam_off > 0) {
-            uint64_t cam = rd64(g_pc_inst + g_cam_off);
-            if (cam >= 0x1040000000ull && cam < 0x1a00000000ull) {
-                float zfov = 85.0f;
-                for (int off = 0x400; off <= 0x900; off += 4) {
-                    float f = 0.0f;
-                    if (safe_read(cam + off, &f, 4) && f >= 5.0f && f < zfov) zfov = f;
-                }
-                __atomic_store_n(&g_is_sniper_zoom, (zfov < 45.0f) ? 1 : 0, __ATOMIC_RELAXED);
-            }
-        }
-        return;
-    }
-
-        uintptr_t pc = (uintptr_t)live_pc;
-    if (pc < 0x1040000000ull || pc >= 0x1a00000000ull || rd64(pc + 0x40) == 0) return;
-        if (g_pc_inst != pc) {
+    if (g_pc_inst != pc) {
         g_pc_inst = pc;
         g_pitch_offs[0] = 0xa4; g_num_pitch = 1;
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
@@ -1734,27 +1814,63 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
 
-
-
-    float live_fov = 85.0f;
-    if (g_cam_off > 0) {
-        uint64_t cam = rd64(g_pc_inst + g_cam_off);
-        if (cam >= 0x1040000000ull && cam < 0x1a00000000ull) {
-            for (int off = 0x400; off <= 0x900; off += 4) {
-                float f = 0.0f;
-                if (safe_read(cam + off, &f, 4) && f >= 5.0f && f < live_fov) live_fov = f;
-            }
-        }
+    static float s_base_fov = 85.0f;
+    float pc_fov = 0.0f, cam_fov = 85.0f;
+    float live_fov = bl2_read_live_fov(g_pc_inst, &pc_fov, &cam_fov);
+    if (!g_bl2_ads_held && live_fov >= 70.0f && live_fov <= 120.0f) {
+        s_base_fov = live_fov;
     }
     __atomic_store_n(&g_is_sniper_zoom, (live_fov < 45.0f) ? 1 : 0, __ATOMIC_RELAXED);
 
+    dm_touch_look_add(0.0f, 0.0f, -12345.0f);
+    double raw_dx = g_bl2_drain_x;
+    double raw_dy = g_bl2_drain_y;
 
+    // Proportional zoom scaling across all optics (pistols, SMGs, rifles, launchers, snipers)
+    double zoom_ratio = (double)live_fov / (double)s_base_fov;
+    if (zoom_ratio > 1.0) zoom_ratio = 1.0;
+    if (zoom_ratio < 0.08) zoom_ratio = 0.08;
+    double fov_mult = (live_fov < (s_base_fov - 5.0f) || g_bl2_ads_held)
+                          ? __builtin_pow(zoom_ratio, 1.25)
+                          : 1.0;
+
+    // Rate-limited diagnostic log (once per second during ADS or touch swipe)
+    static uint64_t s_fov_log_ns;
+    if ((g_bl2_ads_held || raw_dx != 0.0 || raw_dy != 0.0) && (now_ns - s_fov_log_ns) > 1000000000ull) {
+        s_fov_log_ns = now_ns;
+        cheat_log("[bl2-fov] ads=%d base=%.1f pc_fov(0x%x)=%.2f cam_fov=%.2f live=%.2f mult=%.3f",
+                  g_bl2_ads_held, s_base_fov, g_pc_fov_off, pc_fov, cam_fov, live_fov, fov_mult);
+    }
+
+    // Automatic micro-jitter damping scaled by zoom level (0.0 on hipfire, 0.35 to 0.55 on zoomed optics)
+    static double s_smooth_w = -1.0;
+    if (s_smooth_w < 0.0) {
+        const char *se = getenv("DM_SWIPE_SMOOTH");
+        double pct = (se && *se) ? atof(se) : 0.0;
+        if (pct < 0.0) pct = 0.0;
+        if (pct > 50.0) pct = 50.0;
+        s_smooth_w = pct / 100.0;
+    }
+    double eff_smooth = s_smooth_w;
+    if (fov_mult < 0.75) {
+        double zoom_damp = 0.35 + (0.75 - fov_mult) * 0.30;
+        if (zoom_damp > 0.55) zoom_damp = 0.55;
+        if (eff_smooth < zoom_damp) eff_smooth = zoom_damp;
+    }
+
+    g_smooth_dx = g_smooth_dx * eff_smooth + raw_dx * (1.0 - eff_smooth);
+    g_smooth_dy = g_smooth_dy * eff_smooth + raw_dy * (1.0 - eff_smooth);
+
+    if (__builtin_fabs(g_smooth_dx) < 1e-5 && __builtin_fabs(g_smooth_dy) < 1e-5) {
+        g_smooth_dx = 0.0;
+        g_smooth_dy = 0.0;
+        return;
+    }
 
     volatile int32_t *rot = (volatile int32_t *)(uintptr_t)(g_pc_inst + 0xa4);
     int32_t cur_p = (int32_t)(int16_t)(rot[0] & 0xFFFF);
     int32_t cur_y = rot[1];
 
-    // Match mirror offsets whenever yaw is non-zero (pitch is often 0 when spawning level!)
     if (!g_mirrors_done && cur_y != 0) {
         g_mirrors_done = 1;
         for (int off = 0xb0; off <= 0x600; off += 4) {
@@ -1768,20 +1884,11 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         }
     }
 
-
     static double urot_scale = -1.0;
     if (urot_scale < 0.0) {
         const char *se = getenv("DM_SWIPE_SENS");
         double v = (se && *se) ? atof(se) : 55000.0;
         urot_scale = (v > 0.0) ? v : 55000.0;
-    }
-
-    // COD Mobile sensitivity ratios: 1.0x Hip-Fire, 0.55x Rifle/SMG ADS, 0.22x Sniper Scope
-    double fov_mult = 1.0;
-    if (live_fov < 45.0f) {
-        fov_mult = 0.22; // COD Mobile Sniper Scope default
-    } else if (g_bl2_ads_held || live_fov < 70.0f) {
-        fov_mult = 0.55; // COD Mobile Standard ADS (Rifles / SMGs / Pistols)
     }
 
     g_rem_p -= g_smooth_dy * urot_scale * fov_mult;
@@ -1805,6 +1912,7 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         *(volatile int32_t *)(uintptr_t)(g_pc_inst + g_yaw_offs[k]) = yaw;
     }
 }
+
 
 static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     __atomic_fetch_add(&g_pe_hits, 1, __ATOMIC_RELAXED);
@@ -2111,37 +2219,52 @@ void dm_bl2_cheat_tick(void) {
 }
 static void *thread_main(void *arg) {
     (void)arg;
-    if (!find_dir()) { LOG("BL2 probe: no data dir, resident off"); return NULL; }
-    LOG("BL2 probe: resident, %s", g_dir);
-    char rq[1100], con[1100];
-    snprintf(rq, sizeof rq, "%s/probe.req", g_dir);
-    snprintf(con, sizeof con, "%s/cheat.on", g_dir);
-    for (int tries = 0; tries < 3; tries++) {   // 启动时模块表可能还没好：最多补装三次
+    int has_dir = find_dir();
+    if (has_dir) LOG("BL2 probe: resident, %s", g_dir);
+    else LOG("BL2 probe: no data dir yet, running standalone 1:1 touch");
+
+    char rq[1100] = {0};
+    if (has_dir) snprintf(rq, sizeof rq, "%s/probe.req", g_dir);
+
+    for (int tries = 0; tries < 5; tries++) {
         if (cheat_install_pe()) break;
         sleep(1);
     }
-        cheat_log("hook 状态：%d（1=装好，2=找不到 ProcessEvent 符号，3=改代码失败）", g_hook_status);
-    sleep(10);   // let UE3 finish booting to main menu before scanning GNames/GObjObjects
+    cheat_log("hook 状态：%d（1=装好，2=找不到 ProcessEvent 符号，3=改代码失败）", g_hook_status);
+    sleep(8);   // let UE3 finish booting to main menu
+
     for (;;) {
-        if (__atomic_load_n(&g_rescan, __ATOMIC_ACQUIRE)) {   // 进图后名字表搬家：重扫一次
-            __atomic_store_n(&g_rescan, 0, __ATOMIC_RELEASE);
-            cheat_log("重扫名字表…");
-            cheat_scan();
-        }
-        if (__atomic_load_n(&g_cheat_state, __ATOMIC_RELAXED) == 0) {
-            if (!cheat_scan()) { sleep(10); continue; }
+        if (!has_dir) {
+            has_dir = find_dir();
+            if (has_dir) snprintf(rq, sizeof rq, "%s/probe.req", g_dir);
         }
 
-
-        if (trigger() && access(rq, R_OK) == 0) {
-            sleep(1);
-            unlink(rq);
-            snapshot();
+        // 1. Always initialize 1:1 touch rotation independently of cheats
+        if (__atomic_load_n(&g_rot_ready, __ATOMIC_RELAXED) == 0) {
+            bl2_rot_init_standalone();
         }
-        sleep(1);
+
+        // 2. Cheat system runs separately when data dir is available
+        if (has_dir) {
+            if (__atomic_load_n(&g_rescan, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&g_rescan, 0, __ATOMIC_RELEASE);
+                cheat_log("重扫名字表…");
+                cheat_scan();
+            }
+            if (__atomic_load_n(&g_cheat_state, __ATOMIC_RELAXED) == 0) {
+                cheat_scan();
+            }
+            if (trigger() && access(rq, R_OK) == 0) {
+                sleep(1);
+                unlink(rq);
+                snapshot();
+            }
+        }
+        sleep(2);
     }
     return NULL;
 }
+
 
 // 由 main.c 在 nnMain 前调用；probe.on / cheat.on 出现后常驻
 void dm_bl2_probe_start(void) {
