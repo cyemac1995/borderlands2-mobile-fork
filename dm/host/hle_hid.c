@@ -458,10 +458,7 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
 #else
     s->attributes = ATTR_CONNECTED;
 #endif
-    int zl_now = (s->buttons & DM_BTN_ZL) ? 1 : 0;
-    int zr_now = (s->buttons & DM_BTN_ZR) ? 1 : 0;
-    if (!zl_now) g_bl2_manual_zl = 0;
-    else if (!zr_now) g_bl2_manual_zl = 1;
+
  static int s_zr_was = 0;
  static int s_rel_sniper_armed = 0;
  static uint64_t s_rel_fire_until_ns = 0;
