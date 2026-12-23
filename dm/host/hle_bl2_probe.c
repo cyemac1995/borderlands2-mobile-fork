@@ -1743,7 +1743,7 @@ static int bl2_obj_name(uint64_t obj, char *out, size_t out_sz) {
     if (raw <= 0 || raw > 500000) return 0;
 
     if (s_fname_bias == -999999) {
-        const int biases[] = { 3000, 0, g_cheat_off };
+        const int biases[] = { 0, -3000, 3000, -g_cheat_off, g_cheat_off };
         for (size_t i = 0; i < sizeof(biases)/sizeof(biases[0]); i++) {
             int32_t adj = raw - biases[i];
             if (adj < 0) continue;
@@ -1814,11 +1814,18 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     char self_nm[80] = "uncalibrated";
     if (!bl2_obj_name(weap, self_nm, sizeof self_nm)) {
         int32_t raw = rd32(weap + 0x48);
-        char t0[48] = "-", t3000[48] = "-";
-        names_get((uint64_t)raw, t0, sizeof t0);
-        if (raw >= 3000) names_get((uint64_t)(raw - 3000), t3000, sizeof t3000);
-        cheat_log("[bl2-weap] FNAME_PROBE raw=%d t0='%s' t3000='%s' names_n=%d",
-                  raw, t0, t3000, g_names_n);
+        int found_idx = -1;
+        char found_str[64] = "-";
+        for (int i = 0; i < g_names_n && i < 150000; i++) {
+            char tmp[64];
+            if (names_get((uint64_t)i, tmp, sizeof tmp) && strcmp(tmp, "WillowWeapon") == 0) {
+                found_idx = i;
+                snprintf(found_str, sizeof found_str, "%s", tmp);
+                break;
+            }
+        }
+        cheat_log("[bl2-weap] FNAME_SCAN raw=%d WillowWeapon_idx=%d (%s) names_n=%d",
+                  raw, found_idx, found_str, g_names_n);
         return;
     }
 
