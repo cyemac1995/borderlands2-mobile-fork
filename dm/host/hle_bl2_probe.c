@@ -1743,57 +1743,68 @@ static int bl2_obj_raw_idx(uint64_t obj, int32_t *out_idx) {
 
 static float g_base_fov = 85.0f;
 static float g_weap_zoom_fov = 0.0f;
-static volatile uint32_t g_native_cam_fov_bits = 0;
 
-/* Runs on the UE3 game thread inside pe_hook() — reads true live FOV from PlayerCamera::GetFOVAngle() */
-static void bl2_update_native_fov_game_thread(void) {
-    static volatile int busy = 0;
-    if (busy) return;
-
-    uintptr_t pc = (uintptr_t)g_pc_inst;
-    void *pe = g_proc_event ? (void *)(uintptr_t)g_proc_event : (void *)g_pe_orig;
-    if (!pc || !pe || g_cam_off < 0) return;
-
-    if (!g_fn_getfov && g_gobj_data && g_gobj_num > 0) {
-        uint64_t cam_cls = cheat_class_with_member("Camera", "GetFOVAngle");
-        if (!cam_cls) cam_cls = cheat_class_with_member("PlayerCamera", "GetFOVAngle");
-        if (cam_cls) {
-            g_fn_getfov = cheat_member(cam_cls, "GetFOVAngle", NULL);
-            if (g_fn_getfov) cheat_log("[bl2-fov] LOCKED native GetFOVAngle=0x%llx", (unsigned long long)g_fn_getfov);
-        }
+/* Helper: walk SuperField chain to find a UProperty offset on any UE3 class */
+static int bl2_find_prop_inherited(uint64_t cls, const char *prop_name) {
+    for (int d = 0; d < 8 && cls >= 0x1000000000ull && cls < 0x8000000000ull; d++) {
+        int off = prop_off(cls, prop_name, NULL);
+        if (off >= 0) return off;
+        uint64_t sup = rd64(cls + 0x70);
+        if (sup < 0x1000000000ull || sup >= 0x8000000000ull || sup == cls) sup = rd64(cls + 0x78);
+        cls = sup;
     }
-    if (!g_fn_getfov) return;
-
-    uint64_t cam = rd64(pc + g_cam_off);
-    if (cam < 0x1000000000ull || cam >= 0x8000000000ull) return;
-
-    busy = 1;
-    uint8_t par[16] __attribute__((aligned(16)));
-    memset(par, 0, sizeof(par));
-    ((void (*)(void *, void *, void *, void *))pe)((void *)(uintptr_t)cam, (void *)(uintptr_t)g_fn_getfov, par, NULL);
-    busy = 0;
-
-    float fov = 0.0f;
-    memcpy(&fov, par, sizeof(fov));
-    if (fov >= 4.0f && fov <= 125.0f && fov == fov) {
-        uint32_t bits = 0;
-        memcpy(&bits, &fov, sizeof(bits));
-        __atomic_store_n(&g_native_cam_fov_bits, bits, __ATOMIC_RELEASE);
-    }
+    return -1;
 }
 
-static float bl2_read_live_fov(float base_fov, int ads_active) {
-    if (!ads_active) return base_fov;
+/* 100% read-only live FOV reader (no ProcessEvent calls, zero risk of game stall) */
+static float bl2_read_live_fov(uintptr_t pc, float base_fov, int ads_active) {
+    static int s_fov_angle_off = -2;
+    static int s_cam_cache_off = -2;
 
-    /* 1. Primary: true live FOV from PlayerCamera::GetFOVAngle() */
-    uint32_t bits = __atomic_load_n(&g_native_cam_fov_bits, __ATOMIC_ACQUIRE);
-    float fov = 0.0f;
-    memcpy(&fov, &bits, sizeof(fov));
-    if (fov >= 4.0f && fov < base_fov - 1.0f && fov == fov) {
-        return fov;
+    if (s_fov_angle_off == -2 && g_pc_cls && g_gobj_data && g_gobj_num > 0) {
+        s_fov_angle_off = bl2_find_prop_inherited(g_pc_cls, "FOVAngle");
+        cheat_log("[bl2-fov] Prop PlayerController.FOVAngle offset = 0x%x", s_fov_angle_off);
     }
 
-    /* 2. Safe backup if GetFOVAngle hasn't returned a zoomed value yet */
+    uint64_t cam = 0;
+    if (g_cam_off >= 0) {
+        uint64_t c = rd64(pc + g_cam_off);
+        if (c >= 0x1000000000ull && c < 0x8000000000ull) cam = c;
+    }
+    if (s_cam_cache_off == -2 && cam && g_gobj_data && g_gobj_num > 0) {
+        uint64_t cam_cls = rd64(cam + 0x50);
+        if (cam_cls) {
+            s_cam_cache_off = bl2_find_prop_inherited(cam_cls, "CameraCache");
+            cheat_log("[bl2-fov] Prop PlayerCamera.CameraCache offset = 0x%x", s_cam_cache_off);
+        }
+    }
+
+    if (!ads_active) return base_fov;
+
+    /* 1. Try PlayerCamera.CameraCache.POV.FOV (+0x1c or +0x18) */
+    if (cam && s_cam_cache_off >= 0) {
+        int sub_offs[2] = { 0x1c, 0x18 };
+        for (int k = 0; k < 2; k++) {
+            uint32_t bits = (uint32_t)rd32(cam + s_cam_cache_off + sub_offs[k]);
+            float cf = 0.0f;
+            memcpy(&cf, &bits, sizeof(cf));
+            if (cf >= 4.0f && cf < base_fov - 1.0f && cf == cf) {
+                return cf;
+            }
+        }
+    }
+
+    /* 2. Try PlayerController.FOVAngle */
+    if (s_fov_angle_off >= 0) {
+        uint32_t bits = (uint32_t)rd32(pc + s_fov_angle_off);
+        float af = 0.0f;
+        memcpy(&af, &bits, sizeof(af));
+        if (af >= 4.0f && af < base_fov - 1.0f && af == af) {
+            return af;
+        }
+    }
+
+    /* 3. Safe backup if neither property has updated yet */
     if (g_weap_zoom_fov >= 4.0f && g_weap_zoom_fov < base_fov - 1.0f) return g_weap_zoom_fov;
     return base_fov;
 }
@@ -1841,7 +1852,6 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         g_pitch_offs[0] = 0xa4; g_num_pitch = 1;
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
         g_mirrors_done  = 0;
-        __atomic_store_n(&g_native_cam_fov_bits, 0, __ATOMIC_RELEASE);
         cheat_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
         __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
@@ -1850,21 +1860,14 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
 
     int ads_active = (g_bl2_ads_held || g_bl2_manual_zl) ? 1 : 0;
 
-    if (!ads_active) {
-        uint32_t bits = __atomic_load_n(&g_native_cam_fov_bits, __ATOMIC_ACQUIRE);
-        float cf = 0.0f;
-        memcpy(&cf, &bits, sizeof(cf));
-        if (cf >= 60.0f && cf <= 120.0f && cf == cf) {
-            g_base_fov = cf;
-        } else if (g_pc_fov_off >= 0) {
-            uint32_t pbits = (uint32_t)rd32(pc + g_pc_fov_off);
-            float pf = 0.0f;
-            memcpy(&pf, &pbits, sizeof(pf));
-            if (pf >= 60.0f && pf <= 120.0f && pf == pf) g_base_fov = pf;
-        }
+    if (!ads_active && g_pc_fov_off >= 0) {
+        uint32_t pbits = (uint32_t)rd32(pc + g_pc_fov_off);
+        float pf = 0.0f;
+        memcpy(&pf, &pbits, sizeof(pf));
+        if (pf >= 60.0f && pf <= 120.0f && pf == pf) g_base_fov = pf;
     }
 
-    float live_fov = bl2_read_live_fov(g_base_fov, ads_active);
+    float live_fov = bl2_read_live_fov(pc, g_base_fov, ads_active);
     __atomic_store_n(&g_is_sniper_zoom, 0, __ATOMIC_RELAXED);
 
     dm_touch_look_add(0.0f, 0.0f, -12345.0f);
@@ -1957,7 +1960,6 @@ static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     __atomic_fetch_add(&g_pe_hits, 1, __ATOMIC_RELAXED);
     cheat_drain();
     cheat_ai_tick();
-    bl2_update_native_fov_game_thread();
     if (g_pc_cls && obj && *(uint64_t *)((uintptr_t)obj + 0x50) == g_pc_cls) {
         uintptr_t pc = (uintptr_t)obj;
         if (pc >= 0x1000000000ull && pc < 0x8000000000ull && *(uint64_t *)(pc + 0x40) != 0 && g_pc_inst != pc) {
