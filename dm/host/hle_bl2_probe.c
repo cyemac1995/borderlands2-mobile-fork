@@ -1927,12 +1927,12 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
     int is_sniper_ads = (ads_active && __atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED)) ? 1 : 0;
     __atomic_store_n(&g_is_sniper_zoom, is_sniper_ads, __ATOMIC_RELAXED);
 
-    static int s_was_sniper_ads = 0;
-    if (is_sniper_ads && !g_bl2_manual_zl) {
+        static int s_was_sniper_ads = 0;
+    if (is_sniper_ads) {
         s_was_sniper_ads = 1;
     } else if (s_was_sniper_ads) {
         s_was_sniper_ads = 0;
-        if (__atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED) && !g_bl2_manual_zl) {
+        if (__atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED)) {
             __atomic_store_n(&g_sniper_fire_pending, 1, __ATOMIC_RELEASE);
         }
     }
