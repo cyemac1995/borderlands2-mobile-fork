@@ -2309,5 +2309,7 @@ void dm_bl2_probe_start(void) {
 #else
 void dm_bl2_probe_start(void) {
 }
-
+int dm_bl2_is_sniper_zoom(void) {
+    return 0;
+}
 #endif
