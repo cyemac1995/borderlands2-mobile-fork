@@ -16,52 +16,72 @@ jobs:
         with:
           submodules: recursive
      
-      - name: Translate Chinese UI strings in FrontMenu.java
+      - name: Translate Chinese UI strings across all Java files
         run: |
           python3 - <<'PY'
-          p = "dm/android/app/src/main/java/com/xiaoboluo/d2r/FrontMenu.java"
-          s = open(p, encoding="utf-8").read()
+          import glob, re
+
           reps = [
-              ("游戏内置全部语言（无需语言包）；修改在下次启动游戏时生效。", "All languages are built into the game (no language pack needed); takes effect on next launch."),
+              # Split-safe phrases for all 7 FrontMenu.java screenshots
+              ("游戏内置全部语言（无需语言包）；", "All languages are built into the game (no language pack needed); "),
+              ("修改在下次启动游戏时生效。", "takes effect on next launch."),
               ("游戏分辨率 (Switch 模式)", "Game resolution (Switch mode)"),
               ("主机模式：2000×900", "Docked mode: 2000x900"),
               ("掌机模式：1600×720（GPU 负载更低）", "Handheld mode: 1600x720 (lower GPU load)"),
-              ("游戏会按各 Switch 模式自行选择渲染分辨率；显示硬件会把画面缩放到屏幕。", "The game selects its own render resolution per Switch mode; display hardware scales it to the screen."),
+              ("游戏会按各 Switch 模式自行选择渲染分辨率；", "The game selects its own render resolution per Switch mode; "),
+              ("显示硬件会把画面缩放到屏幕。", "display hardware scales it to the screen."),
               ("16:9，两侧黑边", "16:9, black bars on sides"),
               ("拉伸铺满全屏", "Stretch to fill screen"),
               ("宽屏：两侧视野更宽（下次启动）", "Widescreen: wider side FOV (next launch)"),
-              ("宽屏会按屏幕形状渲染游戏（例如主机 2000×900、掌机 1600×720）：两侧看到更多世界，HUD 贴到屏幕边缘。需要重启游戏；在那之前画面仍保持 16:9 加黑边。", "Widescreen renders to the screen aspect ratio (e.g., Docked 2000x900, Handheld 1600x720): wider peripheral view with HUD pinned to screen edges. Requires restart; stays 16:9 letterboxed until then."),
-              ("30 更省电、发热更低。游戏本身按 60 帧运行（与 Switch 相同）；不提供更高档位。", "30 saves power and reduces heat. The game runs natively at 60 FPS (same as Switch); higher caps are not supported."),
-              ("驱动包（adrenotools：meta.json + .so，或 .zip）放到 Download/Borderlands2Mobile/drivers/。", "Place driver packages (adrenotools: meta.json + .so, or .zip) in Download/Borderlands2Mobile/drivers/."),
+              ("宽屏会按屏幕形状渲染游戏（例如主机 2000×900、掌机 1600×720）：", "Widescreen renders to the screen aspect ratio (e.g., Docked 2000x900, Handheld 1600x720): "),
+              ("两侧看到更多世界，HUD 贴到屏幕边缘。", "wider peripheral view with HUD pinned to screen edges. "),
+              ("需要重启游戏；在那之前画面仍保持 16:9 加黑边。", "Requires restart; stays 16:9 letterboxed until then."),
+              ("30 更省电、发热更低。", "30 saves power and reduces heat. "),
+              ("游戏本身按 60 帧运行（与 Switch 相同）；", "The game runs natively at 60 FPS (same as Switch); "),
+              ("不提供更高档位。", "higher caps are not supported."),
+              ("驱动包（adrenotools：meta.json + .so，或 .zip）放到 ", "Place driver packages (adrenotools: meta.json + .so, or .zip) in "),
               ("通过 Wi-Fi 本地联机", "Local multiplayer over Wi-Fi"),
-              ("本地多人可在同一 Wi-Fi 或热点下的手机之间进行。在你创建或搜索本地游戏之前，不会开启任何连接。", "Play local co-op between phones on the same Wi-Fi or hotspot. No connection opens until you host or search for a local game."),
+              ("本地多人可在同一 Wi-Fi 或热点下的手机之间进行。", "Play local co-op between phones on the same Wi-Fi or hotspot. "),
+              ("在你创建或搜索本地游戏之前，不会开启任何连接。", "No connection opens until you host or search for a local game."),
               ("操作布局", "Control layout"),
-              ("触屏", "Touchscreen"),
               ("手柄（Joy-Con）", "Controller (Joy-Con)"),
-              ("触屏：左下角拇指处出现左摇杆；按住世界可朝该处行走，双击朝该点闪避；技能在右侧（A 主，B、X、Y、R、ZR），L = 药水。MENU 按钮切换到菜单手势：滑动移动选择，点按 = A，长按 = 按住 A，B 仍是按钮。", "Touchscreen: left stick appears under left thumb; hold on world to move there, double-tap to dodge; skills on right (A main, B, X, Y, R, ZR), L = potion. MENU toggles menu gestures: swipe to navigate, tap = A, hold = hold A, B remains a button."),
+              ("触屏：左下角拇指处出现左摇杆；", "Touchscreen: left stick appears under left thumb; "),
+              ("按住世界可朝该处行走，双击朝该点闪避；", "hold on world to move there, double-tap to dodge; "),
+              ("技能在右侧（A 主，B、X、Y、R、ZR），L = 药水。", "skills on right (A main, B, X, Y, R, ZR), L = potion. "),
+              ("MENU 按钮切换到菜单手势：滑动移动选择，点按 = A，长按 = 按住 A，B 仍是按钮。", "MENU toggles menu gestures: swipe to navigate, tap = A, hold = hold A, B remains a button."),
+              ("触屏", "Touchscreen"),
               ("按键上显示技能图标", "Show skill icons on buttons"),
               ("摇杆仅在手指下出现（同 D2R Mobile）", "Show left stick only while touching (like D2R Mobile)"),
-              ("大约每秒从游戏 HUD（左下角）把技能图标复制到相同字母的按键上；HUD 未显示对应字母的按键保持原样。", "Copies skill icons from the game HUD (bottom-left) onto matching letter buttons every second; buttons without a matching HUD icon stay unchanged."),
+              ("大约每秒从游戏 HUD（左下角）把技能图标复制到相同字母的按键上；", "Copies skill icons from the game HUD (bottom-left) onto matching letter buttons every second; "),
+              ("HUD 未显示对应字母的按键保持原样。", "buttons without a matching HUD icon stay unchanged."),
               ("深度修正: ", "Depth correction: "),
               ("深度修正：", "Depth correction: "),
-              ("英雄会从屏幕上的位置朝按住的指尖行走。深度修正用于补偿倾斜的镜头：数值越小，英雄上方/下方的点按越接近正上/正下。", "Your character walks from screen center toward your held finger. Depth correction compensates for camera tilt: lower values make taps above/below center move more vertically."),
+              ("英雄会从屏幕上的位置朝按住的指尖行走。", "Your character walks from screen center toward your held finger. "),
+              ("深度修正用于补偿倾斜的镜头：数值越小，英雄上方/下方的点按越接近正上/正下。", "Depth correction compensates for camera tilt: lower values make taps above/below center move more vertically."),
               ("菜单模式滑动视为", "Menu mode swipe acts as"),
               ("左摇杆", "Left stick"),
               ("十字键", "D-Pad"),
-              ("主机模式", "Docked mode"),
-              ("掌机模式", "Handheld mode"),
-              ("GPU 负载更低", "lower GPU load"),
-              ("下次启动", "next launch"),
-              ("两侧视野更宽", "wider side FOV"),
-              ("两侧黑边", "black bars on sides"),
-              ("本地联机", "Local multiplayer"),
               ("退出游戏", "Quit the game"),
               ("取消", "Cancel"),
               ("保存", "Save"),
           ]
-          for a, b in reps:
-              s = s.replace(a, b)
-          open(p, "w", encoding="utf-8").write(s)
+
+          total = 0
+          for path in sorted(glob.glob("dm/android/app/src/main/java/**/*.java", recursive=True)):
+              s = open(path, encoding="utf-8").read()
+              orig = s
+              for a, b in reps:
+                  if a in s:
+                      s = s.replace(a, b)
+                      total += 1
+              if s != orig:
+                  open(path, "w", encoding="utf-8").write(s)
+                  print(f"Updated: {path}")
+              if "FrontMenu.java" in path:
+                  for idx, line in enumerate(s.splitlines(), 1):
+                      if re.search(r'[\u4e00-\u9fff]', line) and not line.strip().startswith("//"):
+                          print(f"REMAINING FrontMenu.java:{idx}: {line.strip()}")
+          print(f"Total replacements applied: {total}")
           PY
 
       - name: Generate full codebase bundle (all_code.txt)
