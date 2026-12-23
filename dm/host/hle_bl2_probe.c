@@ -1910,19 +1910,17 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
     double raw_dx = g_bl2_drain_x;
     double raw_dy = g_bl2_drain_y;
 
-    /* Hip-fire is strictly 1.0x; ADS scales per weapon's scope FOV */
+    /* Hip-fire is strictly 1.0x; ADS scales 1:1 with live camera FOV for every weapon */
     double fov_mult = 1.0;
     if (ads_active) {
         const char *ae = getenv("DM_ADS_SENS");
         if (ae && *ae && atof(ae) > 0.05) {
             fov_mult = atof(ae);
-        } else if (live_fov <= 15.0f && live_fov >= 4.0f) {
-            fov_mult = 0.055;
         } else if (live_fov < g_base_fov - 1.0f && live_fov >= 4.0f) {
             double half_live = (double)live_fov * 0.008726646259971648;
             double half_base = (double)g_base_fov * 0.008726646259971648;
             fov_mult = __builtin_tan(half_live) / __builtin_tan(half_base);
-            if (fov_mult < 0.08) fov_mult = 0.08;
+            if (fov_mult < 0.04) fov_mult = 0.04;
             if (fov_mult > 1.00) fov_mult = 1.00;
         } else {
             fov_mult = 0.55;
