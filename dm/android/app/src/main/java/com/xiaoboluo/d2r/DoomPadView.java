@@ -701,18 +701,21 @@ private final Runnable fpsTick = new Runnable() {
                     want.remove(KeyEvent.KEYCODE_CTRL_LEFT);
                     postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 145);
                 }
-            } else {
-                if (zrDownAt != 0 && sniperWasZoomed) {
-                    sniperReleaseUntil = nowMs + 120;
-                    postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 125);
-                }
-                zrDownAt = 0;
-                sniperWasZoomed = false;
-            }
-            if (nowMs < sniperReleaseUntil) {
-                want.add(KeyEvent.KEYCODE_CTRL_LEFT);
-                want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
-            }
+         } else {
+             if (zrDownAt != 0 && sniperWasZoomed) {
+                 sniperReleaseUntil = nowMs + 160;
+                 postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 165);
+                 postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 230);
+             }
+             zrDownAt = 0;
+             sniperWasZoomed = false;
+         }
+         if (nowMs < sniperReleaseUntil) {
+             want.add(KeyEvent.KEYCODE_CTRL_LEFT);
+             want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
+         } else if (nowMs < sniperReleaseUntil + 60) {
+             want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
+         }
         }
 
               if (SystemClock.uptimeMillis() < sprintPulseUntil) want.add(KeyEvent.KEYCODE_BUTTON_THUMBL);
