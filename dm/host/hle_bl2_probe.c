@@ -1760,19 +1760,38 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     if (weap == s_last_weap) return;
     s_last_weap = weap;
 
-    char dump[360] = "";
-    size_t dlen = 0;
-    for (int off = 0x50; off <= 0xc00; off += 8) {
-        uint64_t sub = rd64(weap + off);
-        int32_t raw = 0;
-        if (!bl2_obj_raw_idx(sub, &raw)) continue;
-        if (dlen < sizeof(dump) - 24) {
-            dlen += (size_t)snprintf(dump + dlen, sizeof(dump) - dlen, "%s+0x%x:%d", dlen ? " " : "", off, raw);
+    uint64_t c30 = rd64(weap + 0x30);
+    uint64_t c38 = rd64(weap + 0x38);
+    uint64_t c50 = rd64(weap + 0x50);
+    uint64_t type_obj  = rd64(weap + 0x2b8);
+    uint64_t sight_obj = rd64(weap + 0x488);
+
+    int32_t t_idx = (type_obj  >= 0x1000000000ull && type_obj  < 0x8000000000ull) ? rd32(type_obj  + 0x48) : -1;
+    int32_t t_num = (type_obj  >= 0x1000000000ull && type_obj  < 0x8000000000ull) ? rd32(type_obj  + 0x4c) : -1;
+    int32_t s_idx = (sight_obj >= 0x1000000000ull && sight_obj < 0x8000000000ull) ? rd32(sight_obj + 0x48) : -1;
+    int32_t s_num = (sight_obj >= 0x1000000000ull && sight_obj < 0x8000000000ull) ? rd32(sight_obj + 0x4c) : -1;
+
+    char wfloats[320] = "";
+    size_t flen = 0;
+    for (int off = 0x50; off <= 0xc00; off += 4) {
+        uint32_t bits = (uint32_t)rd32(weap + off);
+        float val = 0.0f;
+        memcpy(&val, &bits, sizeof(val));
+        /* ZoomedFOV in BL2 is typically between 4.0 and 75.0 degrees */
+        if (val >= 4.0f && val <= 75.0f && val == val) {
+            if (flen < sizeof(wfloats) - 24) {
+                flen += (size_t)snprintf(wfloats + flen, sizeof(wfloats) - flen,
+                                         "%s+0x%x:%.2f", flen ? " " : "", off, val);
+            }
         }
     }
 
-    cheat_log("[bl2-weap] RAW_PARTS weap=0x%llx | [%s]", (unsigned long long)weap, dump);
+    cheat_log("[bl2-weap] SIG weap=0x%llx c30=0x%llx c38=0x%llx c50=0x%llx | type=(%d,%d) sight=(%d,%d) | f=[%s]",
+              (unsigned long long)weap,
+              (unsigned long long)c30, (unsigned long long)c38, (unsigned long long)c50,
+              t_idx, t_num, s_idx, s_num, wfloats);
 }
+
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
