@@ -676,41 +676,43 @@ private final Runnable fpsTick = new Runnable() {
             if (c.combo != null) for (int kk : c.combo) want.add(kk);   // 组合键：和这个按钮的键一起按
         }
 		
-				long nowMs = SystemClock.uptimeMillis();
-boolean zrHeld = want.contains(KeyEvent.KEYCODE_CTRL_LEFT);
-boolean manualZlHeld = want.contains(KeyEvent.KEYCODE_SHIFT_LEFT);
-if (manualZlHeld) {
-    if (zlDownAt == 0) zlDownAt = nowMs;
-} else {
-    zlDownAt = 0;
-}
-if (autoAdsFire) {
-    if (zrHeld) {
-        if (zrDownAt == 0) zrDownAt = nowMs;
-        want.add(KeyEvent.KEYCODE_SHIFT_LEFT); // Always ADS (ZL) while holding Fire
-        boolean sniper = false;
-        try { sniper = DmActivity.nativeIsSniperZoom(); } catch (Throwable ignored) {}
-        if (sniper) {
-            want.remove(KeyEvent.KEYCODE_CTRL_LEFT); // Hold fire until release on sniper rifles!
-            sniperWasZoomed = true;
-        } else if (zlDownAt == 0 && nowMs - zrDownAt < 140) {
-            want.remove(KeyEvent.KEYCODE_CTRL_LEFT); // Wait 140ms only when shooting from hip
-            postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 145);
+        long nowMs = SystemClock.uptimeMillis();
+        boolean zrHeld = want.contains(KeyEvent.KEYCODE_CTRL_LEFT);
+        boolean manualZlHeld = want.contains(KeyEvent.KEYCODE_SHIFT_LEFT);
+        if (manualZlHeld) {
+            if (zlDownAt == 0) zlDownAt = nowMs;
+        } else {
+            zlDownAt = 0;
         }
-    } else {
-        if (zrDownAt != 0 && sniperWasZoomed) {
-            sniperReleaseUntil = nowMs + 90; // Fire 1 sniper shot on thumb release!
-            postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 95);
+        if (autoAdsFire) {
+            if (zrHeld) {
+                if (zrDownAt == 0) {
+                    zrDownAt = nowMs;
+                    boolean sniper = false;
+                    try { sniper = DmActivity.nativeIsSniperZoom(); } catch (Throwable ignored) {}
+                    /* Lock sniper quick-scope mode at the moment ZR is pressed (before auto-ZL is sent!) */
+                    sniperWasZoomed = (sniper && !manualZlHeld);
+                }
+                want.add(KeyEvent.KEYCODE_SHIFT_LEFT); // Hold ADS (ZL) while holding Fire
+                if (sniperWasZoomed) {
+                    want.remove(KeyEvent.KEYCODE_CTRL_LEFT); // Suppress shot until thumb release
+                } else if (!manualZlHeld && nowMs - zrDownAt < 140) {
+                    want.remove(KeyEvent.KEYCODE_CTRL_LEFT); // Brief ADS lead-in on non-snipers
+                    postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 145);
+                }
+            } else {
+                if (zrDownAt != 0 && sniperWasZoomed) {
+                    sniperReleaseUntil = nowMs + 100; // Fire 1 sniper shot on thumb release!
+                    postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 105);
+                }
+                zrDownAt = 0;
+                sniperWasZoomed = false;
+            }
+            if (nowMs < sniperReleaseUntil) {
+                want.add(KeyEvent.KEYCODE_CTRL_LEFT);
+                want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
+            }
         }
-        zrDownAt = 0;
-        sniperWasZoomed = false;
-    }
-    if (nowMs < sniperReleaseUntil) {
-        want.add(KeyEvent.KEYCODE_CTRL_LEFT);
-        want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
-    }
-}
-
 
               if (SystemClock.uptimeMillis() < sprintPulseUntil) want.add(KeyEvent.KEYCODE_BUTTON_THUMBL);
    // [BL2] L3 锁定 = 一直按住
