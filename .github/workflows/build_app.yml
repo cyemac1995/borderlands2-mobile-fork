@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+     
       - name: Translate Chinese UI strings in FrontMenu.java
         run: |
           python3 - <<'PY'
@@ -42,10 +43,21 @@ jobs:
               ("摇杆仅在手指下出现（同 D2R Mobile）", "Show left stick only while touching (like D2R Mobile)"),
               ("大约每秒从游戏 HUD（左下角）把技能图标复制到相同字母的按键上；HUD 未显示对应字母的按键保持原样。", "Copies skill icons from the game HUD (bottom-left) onto matching letter buttons every second; buttons without a matching HUD icon stay unchanged."),
               ("深度修正: ", "Depth correction: "),
+              ("深度修正：", "Depth correction: "),
               ("英雄会从屏幕上的位置朝按住的指尖行走。深度修正用于补偿倾斜的镜头：数值越小，英雄上方/下方的点按越接近正上/正下。", "Your character walks from screen center toward your held finger. Depth correction compensates for camera tilt: lower values make taps above/below center move more vertically."),
               ("菜单模式滑动视为", "Menu mode swipe acts as"),
               ("左摇杆", "Left stick"),
               ("十字键", "D-Pad"),
+              ("主机模式", "Docked mode"),
+              ("掌机模式", "Handheld mode"),
+              ("GPU 负载更低", "lower GPU load"),
+              ("下次启动", "next launch"),
+              ("两侧视野更宽", "wider side FOV"),
+              ("两侧黑边", "black bars on sides"),
+              ("本地联机", "Local multiplayer"),
+              ("退出游戏", "Quit the game"),
+              ("取消", "Cancel"),
+              ("保存", "Save"),
           ]
           for a, b in reps:
               s = s.replace(a, b)
