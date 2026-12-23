@@ -676,48 +676,27 @@ private final Runnable fpsTick = new Runnable() {
             if (c.combo != null) for (int kk : c.combo) want.add(kk);   // 组合键：和这个按钮的键一起按
         }
 		
-        long nowMs = SystemClock.uptimeMillis();
-        boolean zrHeld = want.contains(KeyEvent.KEYCODE_CTRL_LEFT);
-        boolean manualZlHeld = want.contains(KeyEvent.KEYCODE_SHIFT_LEFT);
-        if (manualZlHeld) {
-            if (zlDownAt == 0) zlDownAt = nowMs;
-        } else {
-            zlDownAt = 0;
-        }
-        boolean sniperNow = false;
-        if (zrHeld && zrDownAt == 0) {
-            try { sniperNow = DmActivity.nativeIsSniperZoom(); } catch (Throwable ignored) {}
-        }
-        if (autoAdsFire || sniperNow || sniperWasZoomed || nowMs < sniperReleaseUntil) {
-            if (zrHeld) {
-                if (zrDownAt == 0) {
-                    zrDownAt = nowMs;
-                    sniperWasZoomed = (sniperNow && !manualZlHeld);
-                }
-                want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
-                if (sniperWasZoomed) {
-                    want.remove(KeyEvent.KEYCODE_CTRL_LEFT);
-                } else if (autoAdsFire && !manualZlHeld && nowMs - zrDownAt < 140) {
-                    want.remove(KeyEvent.KEYCODE_CTRL_LEFT);
-                    postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 145);
-                }
-            } else {
-                if (zrDownAt != 0 && sniperWasZoomed) {
-                    sniperReleaseUntil = nowMs + 160;
-                    postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 165);
-                    postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 230);
-                }
-                zrDownAt = 0;
-                sniperWasZoomed = false;
-            }
-            if (nowMs < sniperReleaseUntil) {
-                want.add(KeyEvent.KEYCODE_CTRL_LEFT);
-                want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
-            } else if (nowMs < sniperReleaseUntil + 60) {
-                want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
-            }
-        }
-
+     long nowMs = SystemClock.uptimeMillis();
+     boolean zrHeld = want.contains(KeyEvent.KEYCODE_CTRL_LEFT);
+     if (want.contains(KeyEvent.KEYCODE_SHIFT_LEFT)) {
+         if (zlDownAt == 0) zlDownAt = nowMs;
+     } else {
+         zlDownAt = 0;
+     }
+     if (autoAdsFire) {
+         if (zrHeld) {
+             if (zrDownAt == 0) zrDownAt = nowMs;
+             want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
+             if (zlDownAt == 0 && nowMs - zrDownAt < 140) {
+                 want.remove(KeyEvent.KEYCODE_CTRL_LEFT);
+                 postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 145);
+             }
+         } else {
+             zrDownAt = 0;
+         }
+     } else if (!zrHeld) {
+         zrDownAt = 0;
+     }
 
               if (SystemClock.uptimeMillis() < sprintPulseUntil) want.add(KeyEvent.KEYCODE_BUTTON_THUMBL);
    // [BL2] L3 锁定 = 一直按住
