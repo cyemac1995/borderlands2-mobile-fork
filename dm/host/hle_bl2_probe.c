@@ -1735,6 +1735,63 @@ __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
     return __atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED);
 }
 
+static int bl2_obj_name(uint64_t obj, char *out, size_t out_sz) {
+    static int s_name_off = -1;
+    if (obj < 0x1000000000ull || obj >= 0x8000000000ull) return 0;
+
+    if (s_name_off < 0) {
+        /* Probe standard 64-bit UE3 UObject FName offsets against known WillowWeapon name */
+        const int cands[] = { 0x40, 0x38, 0x48, 0x50, 0x30, 0x28 };
+        for (size_t i = 0; i < sizeof(cands)/sizeof(cands[0]); i++) {
+            int32_t idx = rd32(obj + cands[i]);
+            if (idx < g_cheat_off) continue;
+            char tmp[80];
+            if (names_get((uint64_t)(idx - g_cheat_off), tmp, sizeof tmp) &&
+                (bl2_name_has_ci(tmp, "WillowWeapon") || bl2_name_has_ci(tmp, "Weapon"))) {
+                s_name_off = cands[i];
+                cheat_log("[bl2-weap] LOCKED UObject.Name @+0x%x (%s)", s_name_off, tmp);
+                break;
+            }
+        }
+        if (s_name_off < 0) return 0;
+    }
+
+    int32_t idx = rd32(obj + s_name_off);
+    if (idx < g_cheat_off) return 0;
+    return names_get((uint64_t)(idx - g_cheat_off), out, out_sz);
+}
+
+static void bl2_check_weap_part(const char *nm, int off, int sub_off,
+                                int *is_sniper, int *sight_tier,
+                                char *wtype_nm, size_t wtype_sz,
+                                char *sight_nm, size_t sight_sz) {
+    if (bl2_name_has_ci(nm, "Sniper") || strncasecmp(nm, "SR_", 3) == 0 || bl2_name_has_ci(nm, "_SR_")) {
+        *is_sniper = 1;
+        snprintf(wtype_nm, wtype_sz, "%s(@+0x%x/%x)", nm, off, sub_off);
+    } else if (!*is_sniper &&
+               (bl2_name_has_ci(nm, "AssaultRifle") || bl2_name_has_ci(nm, "SMG") ||
+                bl2_name_has_ci(nm, "Pistol") || bl2_name_has_ci(nm, "Shotgun") ||
+                bl2_name_has_ci(nm, "Launcher") || bl2_name_has_ci(nm, "WeaponType") ||
+                strncasecmp(nm, "AR_", 3) == 0 || strncasecmp(nm, "SG_", 3) == 0 ||
+                strncasecmp(nm, "RL_", 3) == 0 || strncasecmp(nm, "PS_", 3) == 0)) {
+        snprintf(wtype_nm, wtype_sz, "%s(@+0x%x/%x)", nm, off, sub_off);
+    }
+
+    if (bl2_name_has_ci(nm, "Sight_") || bl2_name_has_ci(nm, "Scope") || bl2_name_has_ci(nm, "Optic")) {
+        snprintf(sight_nm, sight_sz, "%s(@+0x%x/%x)", nm, off, sub_off);
+        if (bl2_name_has_ci(nm, "None") || bl2_name_has_ci(nm, "Iron")) {
+            *sight_tier = 0;
+        } else if (bl2_name_has_ci(nm, "Jakobs") || bl2_name_has_ci(nm, "Hyperion") ||
+                   bl2_name_has_ci(nm, "Maliwan") || bl2_name_has_ci(nm, "Vladof") ||
+                   bl2_name_has_ci(nm, "Torgue") || bl2_name_has_ci(nm, "Zoom") ||
+                   bl2_name_has_ci(nm, "Scope")) {
+            *sight_tier = 2;
+        } else {
+            *sight_tier = 1;
+        }
+    }
+}
+
 static void bl2_poll_equipped_weapon(uintptr_t pc) {
     static uint64_t s_last_weap = 0;
     if (g_pawn_off < 0 || g_weap_off < 0 || g_names_n < 256) return;
@@ -1750,6 +1807,9 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
         return;
     }
     if (weap == s_last_weap) return;
+
+    char self_nm[80] = "";
+    if (!bl2_obj_name(weap, self_nm, sizeof self_nm)) return;
     s_last_weap = weap;
 
     int is_sniper = 0;
@@ -1758,47 +1818,36 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     char dump[320] = "";
     size_t dlen = 0;
 
-    for (int off = 0x00; off <= 0xc00; off += 8) {
+    for (int off = 0x58; off <= 0xc00; off += 8) {
         uint64_t sub = rd64(weap + off);
         if (sub < 0x1000000000ull || sub >= 0x8000000000ull) continue;
-        int32_t idx = rd32(sub + 0x48);
-        if (idx < g_cheat_off) continue;
         char nm[80];
-        if (!names_get((uint64_t)(idx - g_cheat_off), nm, sizeof nm)) continue;
-        if (dlen < sizeof(dump) - 40 && off >= 0x40) {
+        if (!bl2_obj_name(sub, nm, sizeof nm)) continue;
+
+        if (dlen < sizeof(dump) - 44) {
             dlen += (size_t)snprintf(dump + dlen, sizeof(dump) - dlen, "%s+0x%x:%s", dlen ? " " : "", off, nm);
         }
+        bl2_check_weap_part(nm, off, 0, &is_sniper, &sight_tier,
+                            wtype_nm, sizeof wtype_nm, sight_nm, sizeof sight_nm);
 
-        if (bl2_name_has_ci(nm, "Sniper") || strncasecmp(nm, "SR_", 3) == 0 || bl2_name_has_ci(nm, "_SR_")) {
-            is_sniper = 1;
-            snprintf(wtype_nm, sizeof wtype_nm, "%s(@+0x%x)", nm, off);
-        } else if (bl2_name_has_ci(nm, "AssaultRifle") || bl2_name_has_ci(nm, "SMG") ||
-                   bl2_name_has_ci(nm, "Pistol") || bl2_name_has_ci(nm, "Shotgun") ||
-                   bl2_name_has_ci(nm, "Launcher") || bl2_name_has_ci(nm, "WeaponType") ||
-                   strncasecmp(nm, "AR_", 3) == 0 || strncasecmp(nm, "SG_", 3) == 0 ||
-                   strncasecmp(nm, "RL_", 3) == 0 || strncasecmp(nm, "PS_", 3) == 0) {
-            snprintf(wtype_nm, sizeof wtype_nm, "%s(@+0x%x)", nm, off);
-        }
-
-        if (bl2_name_has_ci(nm, "Sight_") || bl2_name_has_ci(nm, "Scope") || bl2_name_has_ci(nm, "Optic")) {
-            snprintf(sight_nm, sizeof sight_nm, "%s(@+0x%x)", nm, off);
-            if (bl2_name_has_ci(nm, "None") || bl2_name_has_ci(nm, "Iron")) {
-                sight_tier = 0;
-            } else if (bl2_name_has_ci(nm, "Jakobs") || bl2_name_has_ci(nm, "Hyperion") ||
-                       bl2_name_has_ci(nm, "Maliwan") || bl2_name_has_ci(nm, "Vladof") ||
-                       bl2_name_has_ci(nm, "Torgue") || bl2_name_has_ci(nm, "Zoom") ||
-                       bl2_name_has_ci(nm, "Scope")) {
-                sight_tier = 2;
-            } else {
-                sight_tier = 1;
+        /* Also inspect 1 level deeper (e.g. DefinitionData / WeaponPartList sub-objects) */
+        for (int soff = 0x58; soff <= 0x140; soff += 8) {
+            uint64_t leaf = rd64(sub + soff);
+            char lnm[80];
+            if (!bl2_obj_name(leaf, lnm, sizeof lnm)) continue;
+            if (dlen < sizeof(dump) - 48) {
+                dlen += (size_t)snprintf(dump + dlen, sizeof(dump) - dlen, " +0x%x/%x:%s", off, soff, lnm);
             }
+            bl2_check_weap_part(lnm, off, soff, &is_sniper, &sight_tier,
+                                wtype_nm, sizeof wtype_nm, sight_nm, sizeof sight_nm);
         }
     }
+
     if (is_sniper) sight_tier = 3;
     __atomic_store_n(&g_sniper_equipped, is_sniper, __ATOMIC_RELAXED);
     __atomic_store_n(&g_optic_zoom_tier, sight_tier, __ATOMIC_RELAXED);
-    cheat_log("[bl2-weap] EQUIPPED type=%s sight=%s -> sniper=%d tier=%d | objs=[%s]",
-              wtype_nm, sight_nm, is_sniper, sight_tier, dump);
+    cheat_log("[bl2-weap] EQUIPPED (%s) type=%s sight=%s -> sniper=%d tier=%d | objs=[%s]",
+              self_nm, wtype_nm, sight_nm, is_sniper, sight_tier, dump);
 }
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
