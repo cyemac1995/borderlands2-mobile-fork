@@ -2,804 +2,351 @@ package com.xiaoboluo.d2r;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.Context;
 import android.content.SharedPreferences;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
-import android.os.Handler;
-import android.os.Looper;
-import android.text.TextUtils;
-import android.util.TypedValue;
-import android.view.Gravity;
+import android.os.SystemClock;
+import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
-import android.view.Window;
-import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
-public class FrontMenu {
-    // Any on-screen pad can be wired to the pause menu and the layout editor: DoomPadView (DOOM / XC2 / XC3) and D3PadView (Diablo III).
-    public interface Pad {
-        void reloadSettings();
-        void releaseAll();
-        void startEdit(Runnable done);
-        void endEdit(boolean save);
-        void resetLayout();
-        boolean editing();
+// [front] The unified pause menu and what hangs off it (frontend-common, docs/FRONTEND_UNIFIED.md; the same file in every port). The port's DmActivity
+// implements Host (and Owner, so the pad's gear button finds this), builds one FrontMenu after its pad and calls back() / key() / motion() from its
+// input handlers. The menu holds the game "as the Switch does": FrontMenu.Host.hold -> nativeHold (the guest clock frozen, guest clock reads wait,
+// graphics and audio suspended, see the port's hle_hold.c / nx2android's hold_sync), no input reaches the game, and on Resume everything goes on
+// without a jump. The rows:
+//   Resume · Game settings… (the port's own gear dialog) · Gamepad… (skin, opacity, size, layout, editor) · Edit layout · Mode (docked / handheld, when
+//   the game has one) · Export save · Import save… · Check for updates (when the port has an update check) · Quit
+final class FrontMenu implements PauseMenu.Listener {
+    interface Owner { FrontMenu frontMenu(); }
+    interface Host {
+        String gameName();
+        boolean ready();                 // the host runs (the game can be held)
+        void hold(boolean on);           // nativeHold
+        void gameSettings();             // the port's own settings dialog (shown over the menu; the game stays held)
+        int modeKind();                  // MODE_*
+        boolean docked();
+        boolean setDocked(boolean on);   // false: not switched
+        Saves saves();                   // null: no save transfer in this port
+        void quit();
+        void immersive();
+        default boolean updates() { return false; }   // the port has an update check (UpdateNotice): the "Check for updates" row
+        default void checkUpdates() { }
+        default String[] portRows() { return null; }   // extra port rows after "Game settings…" (e.g. TL2 "Mods…"), labels already translated
+        default void portRow(int i) { }                // one of them picked (the game stays held, as for gameSettings)
+    }
+    static final int MODE_NONE = 0, MODE_OPMODE = 1, MODE_LIGHT = 2;   // OPMODE: Switch dock / handheld (dm_set_opmode); LIGHT: DOOM's handheld quality preset
+    interface Saves { String export(); String[] list(); String requestImport(String name); String where(); }
+    interface Pad {
+        void releaseAll(); void startEdit(Runnable done); boolean editing(); void endEdit(boolean save); void reloadSettings(); void resetLayout();
         String prefsName();
-        String[] sliderKeys();
-        int[] sliderDefaults();
-        String[] presets();
+        String[] sliderKeys();           // {opacity key, size key} in prefsName(), null entries when the pad has none
+        int[] sliderDefaults();          // their defaults (%)
+        String[] presets();              // layout presets ("game", "switch"...), null when one
         View view();
     }
-    public interface Owner { FrontMenu frontMenu(); }
 
-    public interface Quit { void quit(); }
-    public interface OnSave { void onSave(boolean needRestart); }
-    // Custom Vulkan driver manager (adrenotools: DriverManager.java, Vulkan-1.1.3-Driver-Support.md). Null = game built without driver support.
-    public interface Driver { void open(Runnable onDismiss); String summary(); }
-    private final Activity act;
-    private final Pad pad;
-    private final Quit quit;
-    private final OnSave onSave;
-    private final Driver driver;
-    private final float dp;
-    private AlertDialog dlg;
-    private Runnable onOpen;
+    private final Activity act; private final Host host; private final Pad pad; private final PauseMenu menu;
+    private boolean open, dialog;
+    private int[] ids = new int[0];
+    static final int R_PORT = 100;   // R_PORT + i: the port's own row i (Host.portRows)
+    static final int R_RESUME = 0, R_SETTINGS = 1, R_PAD = 2, R_EDIT = 3, R_MODE = 4, R_EXPORT = 5, R_IMPORT = 6, R_QUIT = 7, R_UPDATES = 8;
 
-    public FrontMenu(Activity a, Pad pad, Quit q) { this(a, pad, q, null, null); }
-    public FrontMenu(Activity a, Pad pad, Quit q, OnSave s) { this(a, pad, q, s, null); }
-    public FrontMenu(Activity a, Pad pad, Quit q, OnSave s, Driver d) { act = a; this.pad = pad; quit = q; onSave = s; driver = d; dp = a.getResources().getDisplayMetrics().density; }
-    // Called right before the pause menu shows (e.g. Xenoblade 3: pause the game while the menu is up).
-    public void setOnOpen(Runnable r) { onOpen = r; }
+    FrontMenu(Activity a, Host h, Pad p, FrameLayout frame) {
+        act = a; host = h; pad = p;
+        menu = new PauseMenu(a, this); menu.setVisibility(View.GONE);
+        frame.addView(menu, new FrameLayout.LayoutParams(-1, -1));
+    }
+    boolean isOpen() { return open; }
+    // Default to English across all locales (retaining ZH table for reference).
+    private static final String[][] ZH = {
+        {"Paused", "已暂停"},
+        {"Resume", "继续游戏"},
+        {"Game settings…", "游戏设置…"},
+        {"On-screen gamepad…", "屏幕手柄…"},
+        {"Edit the layout", "编辑布局"},
+        {"Mode: docked (full quality)", "模式：主机（完整画质）"},
+        {"Mode: handheld (light)", "模式：掌机（轻量）"},
+        {"Switch mode: docked (TV)", "Switch 模式：主机（TV）"},
+        {"Switch mode: handheld", "Switch 模式：掌机"},
+        {"Export save", "导出存档"},
+        {"Import save…", "导入存档…"},
+        {"Check for updates", "检查更新"},
+        {"Quit game", "退出游戏"},
+        {"The game switches when it goes on", "继续游戏时会切换模式"},
+        {"The mode did not switch", "模式未切换"},
+        {"Exporting…", "正在导出…"},
+        {"Failed: ", "失败："},
+        {"no save yet", "还没有存档"},
+        {"Saved: saves/", "已保存：saves/"},
+        {"Quit the game? Unsaved progress is lost.", "退出游戏？未保存的进度会丢失。"},
+        {"Quit", "退出"},
+        {"Cancel", "取消"},
+        {"No exports in ", "在以下位置没有导出："},
+        {"files", "个文件"},
+        {"Import a save", "导入存档"},
+        {"Import", "导入"},
+        {"Closing for the import: start the game again", "正在关闭以导入：请重新启动游戏"},
+        {"Skin: ", "皮肤："},
+        {"Gamepad skin", "手柄皮肤"},
+        {"Controls' opacity", "控件不透明度"},
+        {"Controls' size", "控件大小"},
+        {"Layout:", "布局："},
+        {"Turn the camera by swiping a free spot", "在空白处滑动转动镜头"},
+		{"1-Tap Auto-ADS Fire: holding Fire aims down sights automatically", "一键开镜射击：按住开火键自动开镜瞄准"},
+        {"Floating move stick: appears under the finger on the left part of the screen", "浮动移动摇杆：出现在屏幕左侧手指下"},
+        {"Floating stick zone (share of the screen width)", "浮动摇杆区域（占屏幕宽度比例）"},
+        {"Show the gamepad (the menu button always shows)", "显示手柄（菜单按钮始终显示）"},
+        {"Edit the layout…", "编辑布局…"},
+        {"Reset the layout", "重置布局"},
+        {"Layout reset", "布局已重置"},
+        {"Menu language: ", "菜单语言："},
+        {"System", "跟随系统"},
+        {"On-screen gamepad", "屏幕手柄"},
+        {"Done", "完成"},
+        {"The game's own layout (as before)", "游戏原生布局（与之前相同）"},
+        {"Switch: two sticks, nx2android's layout", "Switch：双摇杆，nx2android 布局"},
+    };
+    private String t(String ru, String en) {
+        return en;
+    }
 
-    public void open() {
-        if (dlg != null && dlg.isShowing()) return;
-        if (onOpen != null) onOpen.run();
-        pad.releaseAll();
-
-        final SharedPreferences gfx = act.getSharedPreferences("doom_graphics", Context.MODE_PRIVATE);
-        final SharedPreferences ctl = act.getSharedPreferences(pad.prefsName(), Context.MODE_PRIVATE);
-        final String[] keys = pad.sliderKeys(); final int[] defs = pad.sliderDefaults(); final String[] presets = pad.presets();
-        final boolean hasPresets = presets != null && presets.length >= 2;
-
-        final boolean was720 = gfx.getBoolean("handheld_720p", true);
-        final int wasAspect = gfx.getInt("aspect", 2);
-        final int wasLang = gfx.getInt("bl2_lang", 0);
-        final int wasLimit = gfx.getInt("fps_limit", 60);
-        final boolean wasNoLimit = gfx.getBoolean("no_fps_limit", false);
-        final boolean wasVib = gfx.getBoolean("vibration", false);
-        final boolean wasLan = gfx.getBoolean("lan", true);
-        final int wasZeroFg = gfx.getInt("zerofg_mode", 0);
-        final int[] wasSliders = new int[keys.length];
-        for (int i = 0; i < keys.length; i++) wasSliders[i] = ctl.getInt(keys[i], defs[i]);
-        final int wasHudFps = ctl.getInt("hud_fps_mode", 2);
-        final boolean wasHudMs = ctl.getBoolean("hud_ms", true);
-        final boolean wasHudGpu = ctl.getBoolean("hud_gpu", true);
-        final boolean wasHudCpu = ctl.getBoolean("hud_cpu", true);
-        final boolean wasHudWatt = ctl.getBoolean("hud_watt", true);
-        final boolean wasHudPct = ctl.getBoolean("hud_pct", true);
-        final boolean wasHudTemp = ctl.getBoolean("hud_temp", true);
-        final int wasHudPos = ctl.getInt("hud_pos", 1);
-        final float wasLook = ctl.getFloat("look", 1.0f);
-        final float wasDz = ctl.getFloat("move_dz", 0f);
-        final boolean wasShown = ctl.getBoolean("shown", true);
-        final boolean wasLookOn = ctl.getBoolean("look_on", true);
-        final boolean wasAutoAdsFire = ctl.getBoolean("auto_ads_fire", true);
-        final boolean wasAutoSprintLock = ctl.getBoolean("auto_sprint_lock", true);
-        final int wasGearMode = ctl.getInt("gear_mode", DoomPadView.GEAR_NORMAL);
-        final int wasGearAlpha = ctl.getInt("gear_alpha", DoomPadView.GEAR_ALPHA_DEFAULT);
-        final int wasWheel = ctl.getInt("wheel_key", 0);
-        final int wasMap = ctl.getInt("map_key", 0);
-        final boolean hasFloat = pad instanceof DoomPadView && ((DoomPadView) pad).floatingOffered();
-        final boolean defFloat = hasFloat && ((DoomPadView) pad).floatingDefault();
-        final boolean wasFloat = ctl.getBoolean("float_stick", defFloat);
-        final int wasFloatZone = ctl.getInt("float_zone", DoomPadView.FLOAT_ZONE_DEFAULT);
-        final String wasPreset = hasPresets ? ctl.getString("preset", presets[0]) : null;
-        final String defSkin = pad instanceof DoomPadView ? ((DoomPadView) pad).defaultSkin() : PadSkin.CLASSIC;
-        final String wasSkin = ctl.getString("skin", defSkin);
-        final boolean wasSplit = ctl.getBoolean("split", false);
-        final boolean wasHideStick = ctl.getBoolean("hide_left_stick", DmActivity.BL2);
-        final boolean wasAutoHide = ctl.getBoolean("pad_autohide", false);
-        final int wasAutoHideSec = ctl.getInt("pad_autohide_s", 5);
-        final boolean wasTick = ctl.getBoolean("tick", false);
-        final int wasLayoutMode = ctl.getInt("layout_mode", 1);
-        final boolean wasSkillIcons = ctl.getBoolean("skill_icons", false);
-        final float wasDepthScale = ctl.getFloat("depth_scale", 0.72f);
-        final boolean wasMenuDpad = ctl.getBoolean("menu_dpad", false);
-
-        LinearLayout root = new LinearLayout(act);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(p(20), p(16), p(20), p(12));
-
-        TextView title = new TextView(act);
-        title.setText("Settings");
-        title.setTextColor(0xffffffff);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(0, 0, 0, p(10));
-        root.addView(title);
-
-        ScrollView scroll = new ScrollView(act);
-        scroll.setVerticalScrollBarEnabled(true);
-        scroll.setScrollbarFadingEnabled(false);
-        LinearLayout body = new LinearLayout(act);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(0, 0, p(10), p(8));
-        scroll.addView(body);
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        root.addView(scroll, sp);
-
-        // [BL2] Cheats button at top of menu
-        if (DmActivity.BL2) {
-            body.addView(wideButton("Cheats...", v -> {
-                if (dlg != null) dlg.dismiss();
-                Bl2Cheat.open(act);
-            }));
+    private void rebuild() {
+        String[] port = host.portRows(); int np = port == null ? 0 : port.length;
+        int[] all = new int[9 + np]; int k = 0; all[k++] = R_RESUME; all[k++] = R_SETTINGS;
+        for (int i = 0; i < np; i++) all[k++] = R_PORT + i;
+        for (int r : new int[]{R_PAD, R_EDIT, R_MODE, R_EXPORT, R_IMPORT, R_UPDATES, R_QUIT}) all[k++] = r;
+        int n = 0; int[] use = new int[all.length];
+        for (int r : all) { if (r == R_MODE && host.modeKind() == MODE_NONE) continue; if ((r == R_EXPORT || r == R_IMPORT) && host.saves() == null) continue; if (r == R_EDIT && pad == null) continue; if (r == R_UPDATES && !host.updates()) continue; use[n++] = r; }
+        ids = java.util.Arrays.copyOf(use, n);
+        String[] labels = new String[n]; int danger = -1;
+        for (int i = 0; i < n; i++) { labels[i] = label(ids[i]); if (ids[i] == R_QUIT) danger = i; }
+        menu.setRows(t("Пауза", "Paused"), host.gameName(), labels, danger);
+    }
+    private String label(int r) {
+        if (r >= R_PORT) { String[] port = host.portRows(); return port != null && r - R_PORT < port.length ? port[r - R_PORT] : "?"; }
+        switch (r) {
+            case R_RESUME: return t("Продолжить", "Resume");
+            case R_SETTINGS: return t("Настройки игры…", "Game settings…");
+            case R_PAD: return t("Экранный геймпад…", "On-screen gamepad…");
+            case R_EDIT: return t("Изменить раскладку", "Edit the layout");
+            case R_MODE: { boolean d = host.docked();
+                if (host.modeKind() == MODE_LIGHT) return d ? t("Режим: док (полное качество)", "Mode: docked (full quality)") : t("Режим: портативный (лёгкий)", "Mode: handheld (light)");
+                return d ? t("Режим Switch: док (TV)", "Switch mode: docked (TV)") : t("Режим Switch: портативный", "Switch mode: handheld"); }
+            case R_EXPORT: return t("Экспорт сохранения", "Export save");
+            case R_IMPORT: return t("Импорт сохранения…", "Import save…");
+            case R_UPDATES: return t("Проверить обновления", "Check for updates");
+            default: return t("Выйти из игры", "Quit game");
         }
+    }
 
-        // [BL2] Game language (applied via NX nn::oe::GetDesiredLanguage on next launch; built-in to the game, no separate language pack)
-        final RadioGroup langGroup;
-        if (DmActivity.BL2) {
-            body.addView(section("Game language (text and voice) (applies on next launch)"));
-            langGroup = radioGroup(new String[] {"As in the system", "Русский", "English (US)", "English (UK)"}, wasLang, true);
-            body.addView(langGroup);
-            body.addView(hint("All languages are built into the game (no language pack needed); takes effect on next launch."));
-        } else langGroup = null;
-
-        // Resolution (Docked 2000x900 vs Handheld 1600x720) — applies on next launch
-        body.addView(section("Game resolution (Switch mode) (applies on next launch)"));
-        final RadioGroup resGroup = radioGroup(
-                new String[] {"Docked mode: 2000×900", "Handheld mode: 1600×720 (lower GPU load)"},
-                was720 ? 1 : 0, false);
-        body.addView(resGroup);
-        body.addView(hint("The game selects its own render resolution per Switch mode; display hardware scales it to the screen."));
-
-        // Picture shape: 16:9 letterboxed, stretched to full screen, or widescreen (renders at the screen's aspect ratio on next launch)
-        final RadioGroup aspectGroup;
-        if (DmActivity.BL2) {
-            body.addView(section("Picture shape:"));
-            aspectGroup = radioGroup(
-                    new String[] {"16:9, black bars on sides", "Stretch to fill screen", "Widescreen: wider side FOV (next launch)"},
-                    Math.max(0, Math.min(2, wasAspect)), false);
-            body.addView(aspectGroup);
-            body.addView(hint("Widescreen renders to the screen aspect ratio (e.g., Docked 2000×900, Handheld 1600×720): wider peripheral view with HUD pinned to screen edges. Requires restart; stays 16:9 letterboxed until then."));
-        } else aspectGroup = null;
-
-        // Frame rate limit — applies immediately
-        body.addView(section("Frame rate limit (applies immediately)"));
-        final RadioGroup fpsGroup = radioGroup(new String[] {"30", "60"}, wasLimit <= 30 ? 0 : 1, true);
-        body.addView(fpsGroup);
-        final CheckBox noLimitBox = checkbox("Unlimited (don't cap at 60 FPS)", wasNoLimit);
-        noLimitBox.setVisibility(View.GONE);
-        body.addView(hint("30 saves power and reduces heat. The game runs natively at 60 FPS (same as Switch); higher caps are not supported."));
-
-        // [BL2] ZeroFG Vulkan Frame Generation (2x interpolation)
-        final RadioGroup zeroFgGroup;
-        if (DmActivity.BL2) {
-            body.addView(section("Frame Generation (ZeroFG) (applies immediately)"));
-            zeroFgGroup = radioGroup(
-                    new String[] {"Off (Native rendering)", "2x: 30 → 60 FPS (Recommended, low heat)", "2x: 60 → 120 FPS (Requires 120 Hz)"},
-                    Math.max(0, Math.min(2, wasZeroFg)), false);
-            body.addView(zeroFgGroup);
-            body.addView(hint("Interpolates intermediate frames on a dedicated Vulkan 1.3 queue. 30 → 60 FPS locks base cadence to 30 FPS for smooth 60 FPS output with low heat."));
-        } else zeroFgGroup = null;
-
-        // Custom Vulkan driver (adrenotools, e.g. Turnip; DriverManager.java)
-        if (driver != null) {
-            body.addView(section("Custom Vulkan driver (applies on next launch)"));
-            final TextView drvStatus = hint(driver.summary());
-            body.addView(drvStatus);
-            body.addView(wideButton("Manage drivers...", v -> {
-                if (dlg != null) dlg.dismiss();
-                driver.open(this::open);
-            }));
-            body.addView(hint("Place driver packages (adrenotools: meta.json + .so, or .zip) in Download/Borderlands2Mobile/drivers/."));
+    // ---- open / close
+    void open() {
+        if (open || !host.ready()) return;
+        android.util.Log.i("dm", "[java] menu open");
+        open = true; if (pad != null) pad.releaseAll(); host.hold(true);
+        rebuild(); menu.open(); menu.requestFocus();
+    }
+    void close() {
+        if (!open) return;
+        android.util.Log.i("dm", "[java] menu close");
+        open = false; menu.setVisibility(View.GONE);
+        if (!dialog) host.hold(false);
+        host.immersive();
+    }
+    @Override public void onResume() { close(); }
+    @Override public void onPick(int row) {
+        int r = row >= 0 && row < ids.length ? ids[row] : R_RESUME;
+        if (r >= R_PORT) { host.portRow(r - R_PORT); return; }
+        switch (r) {
+            case R_RESUME: close(); break;
+            case R_SETTINGS: host.gameSettings(); break;
+            case R_PAD: padSettings(); break;
+            case R_EDIT: edit(); break;
+            case R_MODE: { boolean to = !host.docked();
+                if (host.setDocked(to)) menu.setNote(t("Игра переключит режим, когда продолжите", "The game switches when it goes on"));
+                else menu.setNote(t("Режим не переключился", "The mode did not switch"));
+                rebuild(); break; }
+            case R_EXPORT: { Saves s = host.saves(); menu.setNote(t("Экспорт…", "Exporting…"));
+                new Thread(() -> { String res = s.export(); act.runOnUiThread(() -> menu.setNote(res.startsWith("!")
+                    ? t("Не вышло: ", "Failed: ") + (res.equals("!no save yet") ? t("сохранения ещё нет", "no save yet") : res.substring(1))
+                    : t("Сохранено: saves/", "Saved: saves/") + res)); }, "front-export").start(); break; }
+            case R_IMPORT: importSave(); break;
+            case R_UPDATES: host.checkUpdates(); break;
+            case R_QUIT:
+                dialog(new AlertDialog.Builder(act).setMessage(t("Выйти из игры? Несохранённый прогресс пропадёт.", "Quit the game? Unsaved progress is lost."))
+                    .setPositiveButton(t("Выйти", "Quit"), (d, w) -> host.quit()).setNegativeButton(t("Отмена", "Cancel"), null).create());
+                break;
         }
+    }
+    // a dialog over the menu: the game stays held until both are gone
+    private void dialog(AlertDialog d) {
+        dialog = true;
+        d.setOnDismissListener(x -> { dialog = false; lastBack = SystemClock.uptimeMillis(); if (!open) host.hold(false); host.immersive(); menu.invalidate(); });
+        d.show();
+    }
 
-        // Vibration — applies on next launch (Switch HID handles are given once at startup)
-        final CheckBox vibBox = checkbox("Vibration (applies on next launch)", wasVib);
-        vibBox.setPadding(0, p(12), 0, p(2));
-        body.addView(vibBox);
+    // ---- the layout editor (the game stays held while editing)
+    void edit() {   // also from a port's own gear dialog (DOOM 2016: "Edit the layout…")
+        if (pad == null) return;
+        menu.setVisibility(View.GONE);
+        pad.startEdit(() -> { if (open) { menu.setVisibility(View.VISIBLE); rebuild(); menu.requestFocus(); } });
+    }
 
-        // Local multiplayer over Wi-Fi — applies on next launch (the socket is only opened once a multiplayer menu is entered)
-        final CheckBox lanBox = checkbox("Local multiplayer over Wi-Fi (applies on next launch)", wasLan);
-        lanBox.setPadding(0, p(8), 0, p(2));
-        body.addView(lanBox);
-        body.addView(hint("Play local co-op between phones on the same Wi-Fi or hotspot. No connection opens until you host or search for a local game."));
-
-        // HUD Telemetry Bar (applies immediately)
-        body.addView(section("HUD Telemetry Bar (Top One-Line) (applies immediately)"));
-        final RadioGroup hudFpsGroup = radioGroup(
-                new String[] {"FPS: Off", "Real FPS (e.g. 30FPS)", "Fake FPS / Frame Gen (e.g. 60FPS (FG))"},
-                Math.max(0, Math.min(2, wasHudFps)), false);
-        body.addView(hudFpsGroup);
-
-        final CheckBox hudMsBox = checkbox("Show Frame Time (ms)", wasHudMs);
-        hudMsBox.setPadding(0, p(4), 0, p(2));
-        body.addView(hudMsBox);
-
-        final CheckBox hudGpuBox = checkbox("Show GPU Load (G0.00)", wasHudGpu);
-        hudGpuBox.setPadding(0, p(2), 0, p(2));
-        body.addView(hudGpuBox);
-
-        final CheckBox hudCpuBox = checkbox("Show CPU Load (C0.00)", wasHudCpu);
-        hudCpuBox.setPadding(0, p(2), 0, p(2));
-        body.addView(hudCpuBox);
-
-        final CheckBox hudWattBox = checkbox("Show Battery Power (e.g. (2.82W))", wasHudWatt);
-        hudWattBox.setPadding(0, p(2), 0, p(2));
-        body.addView(hudWattBox);
-
-        final CheckBox hudPctBox = checkbox("Show Battery Percentage (%)", wasHudPct);
-        hudPctBox.setPadding(0, p(2), 0, p(2));
-        body.addView(hudPctBox);
-
-        final CheckBox hudTempBox = checkbox("Show Battery Temperature (°C)", wasHudTemp);
-        hudTempBox.setPadding(0, p(2), 0, p(4));
-        body.addView(hudTempBox);
-
-        final RadioGroup hudPosGroup = radioGroup(
-                new String[] {"Top Left", "Top Middle", "Top Right"},
-                Math.max(0, Math.min(2, wasHudPos)), true);
-        body.addView(hudPosGroup);
-        body.addView(hint("Displays compact 10dp green telemetry in one line on top of screen with 50% dark background."));
-
-        // [BL2] Touch vs Controller layout mode
-        final RadioGroup layoutModeGroup;
-        final CheckBox skillIconsBox, hideStickBox;
-        final SeekBar depthBar;
-        final TextView depthLabel;
-        final RadioGroup menuDpadGroup;
-        if (DmActivity.BL2) {
-            body.addView(section("Control layout (applies immediately)"));
-            layoutModeGroup = radioGroup(new String[] {"Touchscreen", "Controller (Joy-Con)"}, wasLayoutMode == 0 ? 0 : 1, false);
-            body.addView(layoutModeGroup);
-            body.addView(hint("Touchscreen: left stick appears under left thumb; hold on world to move there, double-tap to dodge; skills on right (A main, B, X, Y, R, ZR), L = potion. MENU toggles menu gestures: swipe to navigate, tap = A, hold = hold A, B remains a button."));
-            skillIconsBox = checkbox("Show skill icons on buttons (applies immediately)", wasSkillIcons);
-            skillIconsBox.setPadding(0, p(6), 0, p(2));
-            body.addView(skillIconsBox);
-            hideStickBox = checkbox("Show left stick only while touching (like D2R Mobile) (applies immediately)", wasHideStick);
-            hideStickBox.setPadding(0, p(4), 0, p(2));
-            body.addView(hideStickBox);
-            body.addView(hint("Copies skill icons from the game HUD (bottom-left) onto matching letter buttons every second; buttons without a matching HUD icon stay unchanged."));
-            int dPct = Math.round(wasDepthScale * 100);
-            depthLabel = label(String.format(java.util.Locale.ROOT, "Depth correction: %d%%", dPct));
-            depthBar = seek(30, 150, dPct);
-            body.addView(depthLabel);
-            body.addView(depthBar);
-            body.addView(hint("Your character walks from screen center toward your held finger. Depth correction compensates for camera tilt: lower values make taps above/below center move more vertically."));
-            body.addView(section("Menu mode swipe acts as (applies immediately)"));
-            menuDpadGroup = radioGroup(new String[] {"Left stick", "D-Pad"}, wasMenuDpad ? 1 : 0, true);
-            body.addView(menuDpadGroup);
-        } else { layoutModeGroup = null; skillIconsBox = null; hideStickBox = null; depthBar = null; depthLabel = null; menuDpadGroup = null; }
-
-        // On-screen controls (applied live as they are moved; Cancel puts them back)
-        body.addView(section("On-screen controls"));
-        final SeekBar[] bars = new SeekBar[keys.length];
-        for (int i = 0; i < keys.length; i++) {
-            final int idx = i;
-            String name = "opacity".equals(keys[i]) ? "Controls' opacity" : "size".equals(keys[i]) ? "Controls' size" : keys[i];
-            int min = "opacity".equals(keys[i]) ? 5 : "size".equals(keys[i]) ? 60 : 0;
-            int max = "opacity".equals(keys[i]) ? 100 : "size".equals(keys[i]) ? 160 : 100;
-            final TextView lbl = label(name + ": " + wasSliders[i] + "%");
-            bars[i] = seek(min, max, wasSliders[i]);
-            bars[i].setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                public void onProgressChanged(SeekBar s, int v, boolean u) {
-                    lbl.setText(name + ": " + v + "%");
-                    ctl.edit().putInt(keys[idx], v).apply();
-                    pad.reloadSettings();
-                }
-                public void onStartTrackingTouch(SeekBar s) {}
-                public void onStopTrackingTouch(SeekBar s) {}
-            });
-            body.addView(lbl);
-            body.addView(bars[i]);
+    // ---- Back (the key, the gesture, a controller's Home / Menu): the editor cancels, the menu closes, else it opens. One action per press: a second call
+    // within 400 ms (the same press seen twice: onBackPressed and the OnBackInvokedCallback) does nothing
+    private long lastBack;
+    void back() {
+        long now = SystemClock.uptimeMillis(); if (now - lastBack < 400) return; lastBack = now;
+        if (dialog) return;
+        android.util.Log.i("dm", "[java] back: " + (pad != null && pad.editing() ? "editor cancelled" : open ? "menu closed" : "menu opened"));
+        if (pad != null && pad.editing()) pad.endEdit(false); else if (open) close(); else open();
+    }
+    // a key event from DmActivity.dispatchKeyEvent before the game sees it; true when taken
+    boolean key(KeyEvent e) {
+        int k = e.getKeyCode(); boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (!host.ready()) return false;
+        if (k == KeyEvent.KEYCODE_BUTTON_MODE || k == KeyEvent.KEYCODE_MENU || (k == KeyEvent.KEYCODE_BACK && android.os.Build.VERSION.SDK_INT < 33)) { if (down && e.getRepeatCount() == 0) back(); return true; }
+        if (open && !dialog && menu.getVisibility() == View.VISIBLE && down && menu.key(k)) return true;
+        if (!(open || (pad != null && pad.editing()))) return false;
+        switch (k) {   // nothing reaches the game while it is held; the volume keys go to the system, Back to the OnBackInvokedCallback (Android 13+)
+            case KeyEvent.KEYCODE_VOLUME_UP: case KeyEvent.KEYCODE_VOLUME_DOWN: case KeyEvent.KEYCODE_VOLUME_MUTE: case KeyEvent.KEYCODE_BACK: return false;
+            default: return true;
         }
-
-        // Open the layout editor (drags controls over the live game frame; returns here when done)
-        body.addView(wideButton("Edit the layout...", v -> {
-            if (dlg != null) dlg.dismiss();
-            pad.startEdit(this::open);
-        }));
-
-        // Layout preset: DOOM's pad vs nx2android's ergonomic Switch layout (Xenoblade 3's default)
-        final RadioGroup presetGroup;
-        if (hasPresets) {
-            body.addView(section("Layout preset"));
-            String[] pNames = new String[presets.length];
-            int pSel = 0;
-            for (int i = 0; i < presets.length; i++) {
-                pNames[i] = DoomPadView.PRESET_GAME.equals(presets[i]) ? "DOOM (original)"
-                        : DoomPadView.PRESET_SWITCH.equals(presets[i]) ? "Ergonomic Switch" : presets[i];
-                if (presets[i].equals(wasPreset)) pSel = i;
-            }
-            presetGroup = radioGroup(pNames, pSel, false);
-            body.addView(presetGroup);
-        } else presetGroup = null;
-
-        // Skin: classic outlines or one of nx2android's 26 packs (PadSkin.java, from assets/skins/)
-        final PadSkin skinList = new PadSkin(act);
-        final String[] skinIds = new String[skinList.packs.size() + 1];
-        String[] skinNames = new String[skinIds.length];
-        skinIds[0] = PadSkin.CLASSIC; skinNames[0] = "Classic (outlines)";
-        int skinSel = 0;
-        for (int i = 0; i < skinList.packs.size(); i++) {
-            PadSkin.Pack pk = skinList.packs.get(i);
-            skinIds[i + 1] = pk.id; skinNames[i + 1] = pk.name;
-            if (pk.id.equals(wasSkin)) skinSel = i + 1;
+    }
+    private long lastHat;
+    boolean motion(MotionEvent e) {
+        if (!(open || (pad != null && pad.editing()))) return false;
+        if (open && !dialog && menu.getVisibility() == View.VISIBLE && (e.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK && e.getAction() == MotionEvent.ACTION_MOVE) {
+            float hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y), sy = e.getAxisValue(MotionEvent.AXIS_Y); long now = SystemClock.uptimeMillis();
+            float v = Math.abs(hy) > 0.5f ? hy : Math.abs(sy) > 0.7f ? sy : 0;
+            if (v != 0 && now - lastHat > 180) { lastHat = now; menu.key(v < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN); }
         }
-        final RadioGroup skinGroup;
-        if (skinIds.length > 1) {
-            body.addView(section("Button skin"));
-            skinGroup = radioGroup(skinNames, skinSel, false);
-            body.addView(skinGroup);
-        } else skinGroup = null;
+        return true;
+    }
+    static boolean isController(InputDevice d, int source) {
+        if (d == null || d.isVirtual()) return false;
+        return (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK || (source & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD;
+    }
 
-        final CheckBox splitBox = checkbox("Separate ABXY and D-pad buttons", wasSplit);
-        splitBox.setPadding(0, p(10), 0, p(2));
-        body.addView(splitBox);
-        body.addView(hint("Places A, B, X, Y and the four D-pad directions individually in the layout editor instead of as groups."));
+    // ---- import: pick an export, confirm, ask for it at the next start (SaveTransfer.applyPending / nx2android dm_saves_request_import) and close the app
+    private void importSave() {
+        Saves s = host.saves(); String[] saves = s.list();
+        if (saves.length == 0) { menu.setNote(t("Нет экспортов в ", "No exports in ") + s.where()); return; }
+        String[] labels = new String[saves.length];
+        for (int i = 0; i < saves.length; i++) { String[] f = saves[i].split("\t"); labels[i] = f[0] + (f.length > 2 ? String.format(Locale.ROOT, "  (%s %s, %.1f MB)", f[1], t("файл.", "files"), Long.parseLong(f[2]) / 1048576.0) : ""); }
+        dialog(new AlertDialog.Builder(act).setTitle(t("Импорт сохранения", "Import a save")).setItems(labels, (d, w) -> {
+            String name = saves[w].split("\t")[0];
+            dialog(new AlertDialog.Builder(act).setMessage(t(
+                "Импортировать " + name + "?\nТекущее сохранение сначала экспортируется (...-before-import), игра закроется — запустите её снова.",
+                "Import " + name + "?\nThe current save is exported first (...-before-import), then the game closes; start it again."))
+                .setPositiveButton(t("Импорт", "Import"), (d2, w2) -> {
+                    String err = s.requestImport(name);
+                    if (err != null) { menu.setNote(t("Не вышло: ", "Failed: ") + err); return; }
+                    Toast.makeText(act, t("Игра закрывается для импорта — запустите её снова", "Closing for the import: start the game again"), Toast.LENGTH_LONG).show();
+                    menu.postDelayed(host::quit, 1500); })
+                .setNegativeButton(t("Отмена", "Cancel"), null).create());
+        }).setNegativeButton(t("Отмена", "Cancel"), null).create());
+    }
 
-        // [BL2] Auto-hide on-screen controls after N seconds of no touch (only the gear stays; any tap brings them back)
-        final CheckBox autoHideBox;
-        final SeekBar autoHideBar;
-        if (DmActivity.BL2) {
-            autoHideBox = checkbox("Auto-hide buttons when idle", wasAutoHide);
-            autoHideBox.setPadding(0, p(10), 0, p(2));
-            body.addView(autoHideBox);
-            final TextView ahLbl = label("Hide after: " + wasAutoHideSec + "s");
-            autoHideBar = seek(2, 30, wasAutoHideSec);
-            autoHideBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                public void onProgressChanged(SeekBar s, int v, boolean u) {
-                    ahLbl.setText("Hide after: " + v + "s");
-                    ctl.edit().putInt("pad_autohide_s", v).apply();
-                    pad.reloadSettings();
-                }
-                public void onStartTrackingTouch(SeekBar s) {}
-                public void onStopTrackingTouch(SeekBar s) {}
-            });
-            body.addView(ahLbl);
-            body.addView(autoHideBar);
-            body.addView(hint("Hides the controls after the set idle time (leaving only the gear); any tap brings them back. With a physical controller, controls always auto-hide after 10s."));
-        } else { autoHideBox = null; autoHideBar = null; }
-
-        final CheckBox tickBox = checkbox("Vibrate on button press", wasTick);
-        tickBox.setPadding(0, p(10), 0, p(2));
-        body.addView(tickBox);
-        body.addView(hint("Short haptic click when pressing an on-screen button (follows the system Touch Feedback setting)."));
-
-        // Settings button look (faded keeps it out of the way; a slider sets how visible, full while pressed)
-        body.addView(section("Settings button (applies immediately)"));
-        final RadioGroup gearGroup = radioGroup(
-                new String[] {"Normal", "Faded"},
-                wasGearMode == DoomPadView.GEAR_NORMAL ? 0 : 1, true);
-        body.addView(gearGroup);
-        body.addView(hint("Faded: barely visible, works as before; set how visible with the slider below."));
-        final TextView gearAlphaLbl = label("Faded visibility: " + wasGearAlpha + "%");
-        final SeekBar gearAlphaBar = seek(1, 100, wasGearAlpha);
-        gearAlphaBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int v, boolean u) {
-                gearAlphaLbl.setText("Faded visibility: " + v + "%");
-                ctl.edit().putInt("gear_alpha", v).apply();
-                pad.reloadSettings();
-            }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
-        });
-        body.addView(gearAlphaLbl);
-        body.addView(gearAlphaBar);
-
-        // Touch look sensitivity (25% .. 300%, default 100%)
-        int lookPct = Math.round(wasLook * 100);
-        final TextView lookLbl = label("Touch look sensitivity: " + lookPct + "%");
-        final SeekBar lookBar = seek(25, 300, lookPct);
-        lookBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int v, boolean u) {
-                lookLbl.setText("Touch look sensitivity: " + v + "%");
-                ctl.edit().putFloat("look", v / 100f).apply();
-                pad.reloadSettings();
-            }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
-        });
-        body.addView(lookLbl);
-        body.addView(lookBar);
-
-        // Move stick dead-zone compensation (0% .. 40%, default 0%: the stick is already linear)
-        int dzPct = Math.round(wasDz * 100);
-        final TextView dzLbl = label("Move stick dead-zone offset: " + dzPct + "%");
-        final SeekBar dzBar = seek(0, 40, dzPct);
-        dzBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int v, boolean u) {
-                dzLbl.setText("Move stick dead-zone offset: " + v + "%");
-                ctl.edit().putFloat("move_dz", v / 100f).apply();
-                pad.reloadSettings();
-            }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
-        });
-        body.addView(dzLbl);
-        body.addView(dzBar);
-
-        final CheckBox shownBox = checkbox("Show on-screen controls", wasShown);
-        shownBox.setPadding(0, p(10), 0, p(2));
-        body.addView(shownBox);
-
-        final CheckBox lookBox = checkbox("Touch look (drag screen to turn camera)", wasLookOn);
-        lookBox.setPadding(0, p(6), 0, p(2));
-        body.addView(lookBox);
-
-        final CheckBox autoAdsFireBox = checkbox("Auto ADS when pressing Fire (ZR)", wasAutoAdsFire);
-        autoAdsFireBox.setPadding(0, p(6), 0, p(2));
-        body.addView(autoAdsFireBox);
-
-        final CheckBox autoSprintLockBox = checkbox("Auto Sprint Lock (drag stick up & hold)", wasAutoSprintLock);
-        autoSprintLockBox.setPadding(0, p(6), 0, p(2));
-        body.addView(autoSprintLockBox);
-
-        // [issue #40] Floating move stick ("as in Diablo III's pad"): only shown for ports that offer it (DOOM 2016)
-        final CheckBox floatBox; final SeekBar floatBar;
-        if (hasFloat) {
-            floatBox = checkbox("Floating move stick (touch anywhere on the left to walk)", wasFloat);
-            floatBox.setPadding(0, p(10), 0, p(2));
-            body.addView(floatBox);
-            final TextView fzLbl = label("Floating stick area: left " + wasFloatZone + "% of screen");
-            floatBar = seek(DoomPadView.FLOAT_ZONE_MIN, DoomPadView.FLOAT_ZONE_MAX, wasFloatZone);
-            floatBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                public void onProgressChanged(SeekBar s, int v, boolean u) {
-                    fzLbl.setText("Floating stick area: left " + v + "% of screen");
-                    ctl.edit().putInt("float_zone", v).apply();
-                    pad.reloadSettings();
-                }
-                public void onStartTrackingTouch(SeekBar s) {}
-                public void onStopTrackingTouch(SeekBar s) {}
-            });
-            body.addView(fzLbl);
-            body.addView(floatBar);
-            body.addView(hint("A finger touching down on an empty spot inside this area places the move stick under it. Off = fixed stick."));
-        } else { floatBox = null; floatBar = null; }
-
-        // Weapon wheel steering: hold a button (R in DOOM) and drag to aim the right stick (GitHub issue #34)
-        final int[] wheelKeys = {0, KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_R, KeyEvent.KEYCODE_F};
-        int wSel = 0;
-        for (int i = 1; i < wheelKeys.length; i++) if (wheelKeys[i] == wasWheel) wSel = i;
-        body.addView(section("Weapon wheel (drag while held steers right stick)"));
-        final RadioGroup wheelGroup = radioGroup(new String[] {"Off", "R", "L", "X", "Y"}, wSel, true);
-        body.addView(wheelGroup);
-
-        // [issue #40] 3D map mode: tapping this button toggles touch look onto the right stick (DOOM's "-" dossier map); B ends it
-        final int[] mapKeys = {0, KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_E};
-        int mSel = 0;
-        for (int i = 1; i < mapKeys.length; i++) if (mapKeys[i] == wasMap) mSel = i;
-        body.addView(section("Map mode (button toggles touch look to right stick)"));
-        final RadioGroup mapGroup = radioGroup(new String[] {"Off", "-", "+", "L", "R"}, mSel, true);
-        body.addView(mapGroup);
-        body.addView(hint("Turn on before rotating a 3D map; B turns it off."));
-
-        // Live preview for the radio buttons and check boxes
-        fpsGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            gfx.edit().putInt("fps_limit", idx == 0 ? 30 : 60).apply();
-        });
-        noLimitBox.setOnCheckedChangeListener((b, c) -> gfx.edit().putBoolean("no_fps_limit", c).apply());
-        if (zeroFgGroup != null) zeroFgGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            gfx.edit().putInt("zerofg_mode", idx).apply();
-            if (idx == 1) {
-                gfx.edit().putInt("fps_limit", 30).apply();
-                ((RadioButton) fpsGroup.getChildAt(0)).setChecked(true);
-            } else if (idx == 2) {
-                gfx.edit().putInt("fps_limit", 60).apply();
-                ((RadioButton) fpsGroup.getChildAt(1)).setChecked(true);
-            }
-        });
-        hudFpsGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            ctl.edit().putInt("hud_fps_mode", idx).putBoolean("fps", idx > 0).apply(); pad.reloadSettings();
-        });
-        hudMsBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("hud_ms", c).apply(); pad.reloadSettings(); });
-        hudGpuBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("hud_gpu", c).apply(); pad.reloadSettings(); });
-        hudCpuBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("hud_cpu", c).apply(); pad.reloadSettings(); });
-        hudWattBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("hud_watt", c).apply(); pad.reloadSettings(); });
-        hudPctBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("hud_pct", c).apply(); pad.reloadSettings(); });
-        hudTempBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("hud_temp", c).apply(); pad.reloadSettings(); });
-        hudPosGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            ctl.edit().putInt("hud_pos", idx).apply(); pad.reloadSettings();
-        });
-        if (layoutModeGroup != null) layoutModeGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            ctl.edit().putInt("layout_mode", idx).apply(); pad.reloadSettings();
-        });
-        if (skillIconsBox != null) skillIconsBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("skill_icons", c).apply(); pad.reloadSettings(); });
-        if (hideStickBox != null) hideStickBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("hide_left_stick", c).apply(); pad.reloadSettings(); });
-        if (depthBar != null) depthBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int v, boolean u) {
-                depthLabel.setText(String.format(java.util.Locale.ROOT, "Depth correction: %d%%", v));
-                ctl.edit().putFloat("depth_scale", v / 100f).apply(); pad.reloadSettings();
-            }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
-        });
-        if (menuDpadGroup != null) menuDpadGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            ctl.edit().putBoolean("menu_dpad", idx == 1).apply(); pad.reloadSettings();
-        });
-        gearGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            ctl.edit().putInt("gear_mode", idx == 0 ? DoomPadView.GEAR_NORMAL : DoomPadView.GEAR_FADED).apply();
-            pad.reloadSettings();
-        });
-        shownBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("shown", c).apply(); pad.reloadSettings(); });
-        lookBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("look_on", c).apply(); pad.reloadSettings(); });
-        autoAdsFireBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("auto_ads_fire", c).apply(); pad.reloadSettings(); });
-        autoSprintLockBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("auto_sprint_lock", c).apply(); pad.reloadSettings(); });
-        if (floatBox != null) floatBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("float_stick", c).apply(); pad.reloadSettings(); });
-        if (presetGroup != null) presetGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            if (idx >= 0 && idx < presets.length) { ctl.edit().putString("preset", presets[idx]).apply(); pad.reloadSettings(); }
-        });
-        if (skinGroup != null) skinGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            if (idx >= 0 && idx < skinIds.length) { ctl.edit().putString("skin", skinIds[idx]).apply(); pad.reloadSettings(); }
-        });
-        splitBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("split", c).apply(); pad.reloadSettings(); });
-        if (autoHideBox != null) autoHideBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("pad_autohide", c).apply(); pad.reloadSettings(); });
-        tickBox.setOnCheckedChangeListener((b, c) -> { ctl.edit().putBoolean("tick", c).apply(); pad.reloadSettings(); });
-        wheelGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            ctl.edit().putInt("wheel_key", idx >= 0 && idx < wheelKeys.length ? wheelKeys[idx] : 0).apply();
-            pad.reloadSettings();
-        });
-        mapGroup.setOnCheckedChangeListener((g, id) -> {
-            int idx = g.indexOfChild(g.findViewById(id));
-            ctl.edit().putInt("map_key", idx >= 0 && idx < mapKeys.length ? mapKeys[idx] : 0).apply();
-            pad.reloadSettings();
-        });
-
-        // Bottom bar: Quit the game on the left, Cancel / Save on the right
-        LinearLayout bar = new LinearLayout(act);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(0, p(10), 0, 0);
-
-        Button quitBtn = actionButton("Quit the game", 0xffe06060, false);
-        quitBtn.setVisibility(View.GONE);
-        bar.addView(quitBtn);
-        View spacer = new View(act);
-        bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-
-        Button cancelBtn = actionButton("Cancel", 0xffcccccc, false);
-        cancelBtn.setOnClickListener(v -> {
-            gfx.edit().putInt("fps_limit", wasLimit).putBoolean("no_fps_limit", wasNoLimit).putInt("zerofg_mode", wasZeroFg).apply();
-            SharedPreferences.Editor ce = ctl.edit();
-            for (int i = 0; i < keys.length; i++) ce.putInt(keys[i], wasSliders[i]);
-            ce.putInt("hud_fps_mode", wasHudFps).putBoolean("fps", wasHudFps > 0)
-              .putBoolean("hud_ms", wasHudMs).putBoolean("hud_gpu", wasHudGpu).putBoolean("hud_cpu", wasHudCpu)
-              .putBoolean("hud_watt", wasHudWatt).putBoolean("hud_pct", wasHudPct).putBoolean("hud_temp", wasHudTemp)
-              .putInt("hud_pos", wasHudPos).putFloat("look", wasLook).putFloat("move_dz", wasDz)
-              .putBoolean("shown", wasShown).putBoolean("look_on", wasLookOn).putBoolean("auto_ads_fire", wasAutoAdsFire).putBoolean("auto_sprint_lock", wasAutoSprintLock)
-              .putInt("gear_mode", wasGearMode).putInt("gear_alpha", wasGearAlpha)
-              .putInt("wheel_key", wasWheel).putInt("map_key", wasMap)
-              .putBoolean("float_stick", wasFloat).putInt("float_zone", wasFloatZone)
-              .putBoolean("split", wasSplit).putBoolean("hide_left_stick", wasHideStick).putBoolean("pad_autohide", wasAutoHide)
-              .putInt("pad_autohide_s", wasAutoHideSec).putBoolean("tick", wasTick)
-              .putInt("layout_mode", wasLayoutMode).putBoolean("skill_icons", wasSkillIcons)
-              .putFloat("depth_scale", wasDepthScale).putBoolean("menu_dpad", wasMenuDpad);
-            if (hasPresets) ce.putString("preset", wasPreset);
-            ce.putString("skin", wasSkin);
-            ce.apply();
-            pad.reloadSettings();
-            dlg.dismiss();
-        });
-        bar.addView(cancelBtn);
-
-        Button saveBtn = actionButton("Save", 0xffffffff, true);
-        saveBtn.setOnClickListener(v -> {
-            boolean want720 = resGroup.indexOfChild(resGroup.findViewById(resGroup.getCheckedRadioButtonId())) == 1;
-            int wantAspect = aspectGroup == null ? 0 : aspectGroup.indexOfChild(aspectGroup.findViewById(aspectGroup.getCheckedRadioButtonId()));
-            int wantLang = langGroup == null ? 0 : langGroup.indexOfChild(langGroup.findViewById(langGroup.getCheckedRadioButtonId()));
-            int wantLimit = fpsGroup.indexOfChild(fpsGroup.findViewById(fpsGroup.getCheckedRadioButtonId())) == 0 ? 30 : 60;
-            boolean wantNoLimit = noLimitBox.isChecked();
-            boolean wantVib = vibBox.isChecked();
-            boolean wantLan = lanBox.isChecked();
-            int wantZeroFg = zeroFgGroup == null ? 0 : zeroFgGroup.indexOfChild(zeroFgGroup.findViewById(zeroFgGroup.getCheckedRadioButtonId()));
-            if (wantZeroFg == 1) wantLimit = 30;
-            else if (wantZeroFg == 2) wantLimit = 60;
-            gfx.edit().putBoolean("handheld_720p", want720).putInt("aspect", wantAspect).putInt("bl2_lang", wantLang)
-                    .putInt("fps_limit", wantLimit).putBoolean("no_fps_limit", wantNoLimit)
-                    .putBoolean("vibration", wantVib).putBoolean("lan", wantLan).putInt("zerofg_mode", wantZeroFg).apply();
-            SharedPreferences.Editor ce = ctl.edit();
-            for (int i = 0; i < keys.length; i++) ce.putInt(keys[i], bars[i].getProgress());
-            int wantHudFps = hudFpsGroup.indexOfChild(hudFpsGroup.findViewById(hudFpsGroup.getCheckedRadioButtonId()));
-            int wantHudPos = hudPosGroup.indexOfChild(hudPosGroup.findViewById(hudPosGroup.getCheckedRadioButtonId()));
-            ce.putInt("hud_fps_mode", wantHudFps).putBoolean("fps", wantHudFps > 0)
-              .putBoolean("hud_ms", hudMsBox.isChecked()).putBoolean("hud_gpu", hudGpuBox.isChecked()).putBoolean("hud_cpu", hudCpuBox.isChecked())
-              .putBoolean("hud_watt", hudWattBox.isChecked()).putBoolean("hud_pct", hudPctBox.isChecked()).putBoolean("hud_temp", hudTempBox.isChecked())
-              .putInt("hud_pos", wantHudPos).putFloat("look", lookBar.getProgress() / 100f)
-              .putFloat("move_dz", dzBar.getProgress() / 100f).putBoolean("shown", shownBox.isChecked())
-              .putBoolean("look_on", lookBox.isChecked()).putBoolean("auto_ads_fire", autoAdsFireBox.isChecked()).putBoolean("auto_sprint_lock", autoSprintLockBox.isChecked())
-              .putInt("gear_mode", gearGroup.indexOfChild(gearGroup.findViewById(gearGroup.getCheckedRadioButtonId())) == 0
-                      ? DoomPadView.GEAR_NORMAL : DoomPadView.GEAR_FADED)
-              .putInt("gear_alpha", gearAlphaBar.getProgress());
-            int wi = wheelGroup.indexOfChild(wheelGroup.findViewById(wheelGroup.getCheckedRadioButtonId()));
-            ce.putInt("wheel_key", wi >= 0 && wi < wheelKeys.length ? wheelKeys[wi] : 0);
-            int mi = mapGroup.indexOfChild(mapGroup.findViewById(mapGroup.getCheckedRadioButtonId()));
-            ce.putInt("map_key", mi >= 0 && mi < mapKeys.length ? mapKeys[mi] : 0);
-            if (hasFloat) ce.putBoolean("float_stick", floatBox.isChecked()).putInt("float_zone", floatBar.getProgress());
-            if (presetGroup != null) {
-                int pi = presetGroup.indexOfChild(presetGroup.findViewById(presetGroup.getCheckedRadioButtonId()));
-                if (pi >= 0 && pi < presets.length) ce.putString("preset", presets[pi]);
-            }
-            if (skinGroup != null) {
-                int si = skinGroup.indexOfChild(skinGroup.findViewById(skinGroup.getCheckedRadioButtonId()));
-                if (si >= 0 && si < skinIds.length) ce.putString("skin", skinIds[si]);
-            }
-            ce.putBoolean("split", splitBox.isChecked()).putBoolean("tick", tickBox.isChecked());
-            if (hideStickBox != null) ce.putBoolean("hide_left_stick", hideStickBox.isChecked());
-            if (autoHideBox != null) ce.putBoolean("pad_autohide", autoHideBox.isChecked()).putInt("pad_autohide_s", autoHideBar.getProgress());
-            if (layoutModeGroup != null) ce.putInt("layout_mode", layoutModeGroup.indexOfChild(layoutModeGroup.findViewById(layoutModeGroup.getCheckedRadioButtonId())));
-            if (skillIconsBox != null) ce.putBoolean("skill_icons", skillIconsBox.isChecked());
-            if (depthBar != null) ce.putFloat("depth_scale", depthBar.getProgress() / 100f);
-            if (menuDpadGroup != null) ce.putBoolean("menu_dpad", menuDpadGroup.indexOfChild(menuDpadGroup.findViewById(menuDpadGroup.getCheckedRadioButtonId())) == 1);
-            ce.apply();
-            pad.reloadSettings();
-            boolean restart = want720 != was720 || wantVib != wasVib || wantLan != wasLan || wantLang != wasLang || ((wantAspect == 2) != (wasAspect == 2));
-            dlg.dismiss();
-            if (onSave != null) onSave.onSave(restart);
-            if (restart) restartNotice();
-        });
-        bar.addView(saveBtn);
-        root.addView(bar);
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xf0202833);
-        bg.setCornerRadius(p(14));
-        bg.setStroke(p(1), 0x40ffffff);
-
-        dlg = new AlertDialog.Builder(act).setView(root).create();
-        Window w = dlg.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawable(bg);
-            w.setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+    // ---- the gamepad dialog: skin, opacity, size, layout preset, look by swiping, editor, reset (all live)
+    private void padSettings() {
+        if (pad == null) return;
+        SharedPreferences cp = act.getSharedPreferences(pad.prefsName(), Activity.MODE_PRIVATE);
+        LinearLayout box = new LinearLayout(act); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(56, 16, 56, 16);
+        Map<String, String> packs = PadTheme.packs(act.getAssets());
+        List<String> keys = PadSkin.packKeys(act, packs);
+        String[] skinLabels = new String[keys.size()]; int skinAt = 0;
+        String cur = cp.getString("skin", padDefaultSkin());
+        for (int i = 0; i < keys.size(); i++) { skinLabels[i] = PadSkin.label(act, packs, keys.get(i)); if (keys.get(i).equals(cur)) skinAt = i; }
+        TextView skinT = new TextView(act); skinT.setTextSize(17); skinT.setPadding(0, 16, 0, 8); skinT.setTextColor(PauseMenu.ACCENT);
+        skinT.setText(t("Скин: ", "Skin: ") + skinLabels[skinAt] + "  ▸"); box.addView(skinT);
+        final int[] pick = {skinAt};
+        skinT.setOnClickListener(v -> new AlertDialog.Builder(act).setTitle(t("Скин геймпада", "Gamepad skin")).setSingleChoiceItems(skinLabels, pick[0], (d, w) -> {
+            pick[0] = w; cp.edit().putString("skin", keys.get(w)).apply(); pad.reloadSettings(); skinT.setText(t("Скин: ", "Skin: ") + skinLabels[w] + "  ▸"); d.dismiss(); }).show());
+        note(box, t(keys.size() - 1 + " скинов из nx2android (Themed Virtual Controllers, MIT)", keys.size() - 1 + " skins from nx2android (Themed Virtual Controllers, MIT)"));
+        String[] sk = pad.sliderKeys(); int[] sd = pad.sliderDefaults();
+        if (sk[0] != null) slider(box, cp, t("Прозрачность контролов", "Controls' opacity"), sk[0], 5, 100, sd[0]);
+        if (sk[1] != null) slider(box, cp, t("Размер контролов", "Controls' size"), sk[1], 60, 160, sd[1]);
+        String[] pr = pad.presets();
+        if (pr != null && pr.length > 1) {
+            TextView h = new TextView(act); h.setText(t("Раскладка:", "Layout:")); h.setPadding(0, 16, 0, 0); box.addView(h);
+            RadioGroup g = new RadioGroup(act); g.setOrientation(RadioGroup.VERTICAL); String was = cp.getString("preset", pr[0]);
+            for (int i = 0; i < pr.length; i++) { RadioButton b = new RadioButton(act); b.setId(6100 + i); b.setText(presetLabel(pr[i])); g.addView(b); if (pr[i].equals(was)) g.check(6100 + i); }
+            if (g.getCheckedRadioButtonId() == -1) g.check(6100);
+            g.setOnCheckedChangeListener((gg, id) -> { cp.edit().putString("preset", pr[Math.max(0, Math.min(pr.length - 1, id - 6100))]).apply(); pad.reloadSettings(); });
+            box.addView(g);
         }
-        dlg.setOnCancelListener(d -> cancelBtn.performClick());
-        dlg.show();
-        if (w != null) {
-            int W = act.getResources().getDisplayMetrics().widthPixels;
-            int H = act.getResources().getDisplayMetrics().heightPixels;
-            w.setLayout(Math.min((int) (W * 0.62f), p(560)), (int) (H * 0.86f));
-            w.getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-            w.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        if (cp.contains("look_on") || pad instanceof DoomPadView) {
+            CheckBox look = new CheckBox(act); look.setText(t("Камера свайпом по свободному месту экрана", "Turn the camera by swiping a free spot")); look.setChecked(cp.getBoolean("look_on", true));
+            look.setOnCheckedChangeListener((c, on) -> { cp.edit().putBoolean("look_on", on).apply(); pad.reloadSettings(); }); box.addView(look);
         }
-        pad.view().post(() -> { if (dlg != null && dlg.isShowing()) dlg.getWindow().getDecorView().requestFocus(); });
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (dlg != null && dlg.isShowing()) dlg.getWindow().getDecorView().requestFocus();
-        }, 120);
-    }
+		
+        if (pad instanceof DoomPadView) {
+      CheckBox adsFire = new CheckBox(act);
+      adsFire.setText(t("Авто-прицел при стрельбе: удержание огня автоматически включает прицел", "1-Tap Auto-ADS Fire: holding Fire aims down sights automatically"));
+      adsFire.setChecked(cp.getBoolean("auto_ads_fire", true));
+      adsFire.setOnCheckedChangeListener((c, on) -> { cp.edit().putBoolean("auto_ads_fire", on).apply(); pad.reloadSettings(); });
+      box.addView(adsFire);
 
-    private void confirmQuit() {
-        new AlertDialog.Builder(act)
-                .setTitle("Quit the game?")
-                .setMessage("Make sure you saved in the game first — unsaved progress will be lost.")
-                .setPositiveButton("Quit", (d, w) -> { if (dlg != null) dlg.dismiss(); quit.quit(); })
-                .setNegativeButton("Keep playing", null)
-                .show();
-    }
+      CheckBox sprintLock = new CheckBox(act);
+      sprintLock.setText(t("Авто-бег без рук: отпускание кнопки бега над стиком фиксирует бег", "Hands-Free Sprint Lock: lifting thumb on the pop-up Sprint button locks auto-run"));
+      sprintLock.setChecked(cp.getBoolean("auto_sprint_lock", true));
+      sprintLock.setOnCheckedChangeListener((c, on) -> { cp.edit().putBoolean("auto_sprint_lock", on).apply(); pad.reloadSettings(); });
+      box.addView(sprintLock);
+      
+      CheckBox hideStick = new CheckBox(act);
+      hideStick.setText(t("Скрывать левый стик в покое (появляется при касании)", "Hide Idle Left Stick: only show left stick & sprint button when touching/swiping"));
+      hideStick.setChecked(cp.getBoolean("hide_left_stick", false));
+      hideStick.setOnCheckedChangeListener((c, on) -> { cp.edit().putBoolean("hide_left_stick", on).apply(); pad.reloadSettings(); });
+      box.addView(hideStick);
 
-    private void restartNotice() {
-        new AlertDialog.Builder(act)
-                .setTitle("Saved")
-                .setMessage("Resolution, vibration, local co-op, language, and widescreen changes apply the next time you start the game.")
-                .setPositiveButton("OK", null)
-                .show();
-    }
+     }
 
-    private int p(int d) { return Math.round(d * dp); }
-
-    private TextView section(String s) {
-        TextView t = new TextView(act);
-        t.setText(s);
-        t.setTextColor(0xffb8c7d9);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        t.setPadding(0, p(12), 0, p(4));
-        return t;
-    }
-
-    private TextView label(String s) {
-        TextView t = new TextView(act);
-        t.setText(s);
-        t.setTextColor(0xffffffff);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        t.setPadding(0, p(8), 0, p(2));
-        return t;
-    }
-
-    private TextView hint(String s) {
-        TextView t = new TextView(act);
-        t.setText(s);
-        t.setTextColor(0x99ffffff);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        t.setPadding(0, p(2), 0, p(4));
-        return t;
-    }
-
-    private RadioGroup radioGroup(String[] items, int checked, boolean horizontal) {
-        RadioGroup g = new RadioGroup(act);
-        g.setOrientation(horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        for (int i = 0; i < items.length; i++) {
-            RadioButton b = new RadioButton(act);
-            b.setId(View.generateViewId());
-            b.setText(items[i]);
-            b.setTextColor(0xffffffff);
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            b.setPadding(p(4), p(2), horizontal ? p(16) : 0, p(2));
-            g.addView(b);
-            if (i == checked) b.setChecked(true);
+        // [issue #40] the floating move stick and its zone, only for a port whose pad offers it (DOOM 2016)
+        if (pad instanceof DoomPadView && ((DoomPadView) pad).floatingOffered()) {
+            CheckBox fl = new CheckBox(act); fl.setText(t("Плавающий стик движения: появляется под пальцем в левой части экрана", "Floating move stick: appears under the finger on the left part of the screen"));
+            fl.setChecked(cp.getBoolean("float_stick", ((DoomPadView) pad).floatingDefault()));
+            fl.setOnCheckedChangeListener((c, on) -> { cp.edit().putBoolean("float_stick", on).apply(); pad.reloadSettings(); }); box.addView(fl);
+            slider(box, cp, t("Зона плавающего стика (доля ширины экрана)", "Floating stick zone (share of the screen width)"), "float_zone", DoomPadView.FLOAT_ZONE_MIN, DoomPadView.FLOAT_ZONE_MAX, DoomPadView.FLOAT_ZONE_DEFAULT);
         }
-        return g;
+        CheckBox shown = new CheckBox(act); shown.setText(t("Показывать геймпад (кнопка меню видна всегда)", "Show the gamepad (the menu button always shows)")); shown.setChecked(cp.getBoolean("shown", true));
+        shown.setOnCheckedChangeListener((c, on) -> { cp.edit().putBoolean("shown", on).apply(); pad.reloadSettings(); }); box.addView(shown);
+        android.widget.Button edit = new android.widget.Button(act); edit.setText(t("Изменить раскладку…", "Edit the layout…")); box.addView(edit);
+        android.widget.Button reset = new android.widget.Button(act); reset.setText(t("Сбросить раскладку", "Reset the layout")); box.addView(reset);
+        reset.setOnClickListener(v -> { pad.resetLayout(); Toast.makeText(act, t("Раскладка сброшена", "Layout reset"), Toast.LENGTH_SHORT).show(); });
+        ScrollView scroll = new ScrollView(act); scroll.addView(box);
+        AlertDialog d = new AlertDialog.Builder(act).setTitle(t("Экранный геймпад", "On-screen gamepad")).setView(scroll).setPositiveButton(t("Готово", "Done"), null).create();
+        edit.setOnClickListener(v -> { d.dismiss(); edit(); });
+        dialog(d);
     }
-
-    private CheckBox checkbox(String s, boolean checked) {
-        CheckBox c = new CheckBox(act);
-        c.setText(s);
-        c.setTextColor(0xffffffff);
-        c.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        c.setChecked(checked);
-        return c;
+    private String presetLabel(String p) {
+        switch (p) {
+            case "game": return t("Раскладка игры (как была)", "The game's own layout (as before)");
+            case "switch": return t("Switch: два стика, раскладка nx2android", "Switch: two sticks, nx2android's layout");
+            default: return p;
+        }
     }
-
-    private SeekBar seek(int min, int max, int cur) {
-        SeekBar s = new SeekBar(act);
-        s.setMin(min);
-        s.setMax(max);
-        s.setProgress(cur);
-        s.setPadding(0, p(4), 0, p(4));
-        return s;
-    }
-
-    private Button wideButton(String s, View.OnClickListener l) {
-        Button b = new Button(act);
-        b.setText(s);
-        b.setAllCaps(false);
-        b.setTextColor(0xffffffff);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(0x30ffffff);
-        d.setCornerRadius(p(8));
-        b.setBackground(d);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = p(10);
-        b.setLayoutParams(lp);
-        b.setOnClickListener(l);
-        return b;
-    }
-
-    private Button actionButton(String s, int textColor, boolean primary) {
-        Button b = new Button(act);
-        b.setText(s);
-        b.setAllCaps(false);
-        b.setSingleLine(true);
-        b.setEllipsize(TextUtils.TruncateAt.END);
-        b.setTextColor(textColor);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        b.setPadding(p(16), p(8), p(16), p(8));
-        b.setBackground(new ColorDrawable(Color.TRANSPARENT));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        if (primary) lp.leftMargin = p(8);
-        b.setLayoutParams(lp);
-        return b;
+    private String padDefaultSkin() { return pad instanceof DoomPadView ? ((DoomPadView) pad).defaultSkin() : PadSkin.CLASSIC; }
+    private void note(LinearLayout box, String s) { TextView t = new TextView(act); t.setText(s); t.setAlpha(0.7f); box.addView(t); }
+    private void slider(LinearLayout box, SharedPreferences cp, String label, String key, int min, int max, int def) {
+        int was = Math.max(min, Math.min(max, cp.getInt(key, def)));
+        TextView t = new TextView(act); t.setText(label + ": " + was + "%"); t.setPadding(0, 12, 0, 0); box.addView(t);
+        SeekBar s = new SeekBar(act); s.setMax(max - min); s.setProgress(was - min); box.addView(s);
+        s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int v, boolean user) { t.setText(label + ": " + (v + min) + "%"); cp.edit().putInt(key, v + min).apply(); pad.reloadSettings(); }
+            public void onStartTrackingTouch(SeekBar sb) {} public void onStopTrackingTouch(SeekBar sb) {}
+        });
     }
 }
