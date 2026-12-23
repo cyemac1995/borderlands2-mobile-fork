@@ -496,11 +496,11 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
      s->buttons |= DM_BTN_ZL;
  }
 
- int zl_now = (s->buttons & DM_BTN_ZL) ? 1 : 0;
- int zr_now = (s->buttons & DM_BTN_ZR) ? 1 : 0;
- if (!zl_now) g_bl2_manual_zl = 0;
- else if (!zr_now && !s_rel_sniper_armed && hid_t >= s_rel_zl_until_ns) g_bl2_manual_zl = 1;
- g_bl2_ads_held = zl_now;
+     int zl_now = (s->buttons & DM_BTN_ZL) ? 1 : 0;
+    int zr_now = (s->buttons & DM_BTN_ZR) ? 1 : 0;
+    if (!zl_now) g_bl2_manual_zl = 0;
+    else if (!zr_now) g_bl2_manual_zl = 1;
+    g_bl2_ads_held = zl_now;
 
     atomic_store_explicit(&g_sampled_right,(uint32_t)s->rx|((uint64_t)(uint32_t)s->ry<<32),memory_order_release);
     receipt(s, id, style, km, read_start_ns);

@@ -1829,7 +1829,7 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
         uint32_t bits = (uint32_t)rd32(weap + s_w_zfov_off);
         memcpy(&zfov, &bits, sizeof(zfov));
     }
-    if ((zfov < 4.0f || zfov > 78.0f || zfov != zfov) && sight_ok && s_s_zfov_off >= 0) {
+    if ((zfov < 4.0f || zfov > 82.0f || zfov != zfov) && sight_ok && s_s_zfov_off >= 0) {
         uint32_t bits = (uint32_t)rd32(sight_obj + s_s_zfov_off);
         memcpy(&zfov, &bits, sizeof(zfov));
     }
@@ -1878,12 +1878,29 @@ static void bl2_sniper_fire_game_thread(void) {
     if (!__atomic_exchange_n(&g_sniper_fire_pending, 0, __ATOMIC_ACQ_REL)) return;
 
     if (!g_fire_funcs_checked && g_pc_cls && g_gobj_data && g_gobj_num > 0) {
-        g_fire_funcs_checked = 1;
-        g_fn_startfire = cheat_member(g_pc_cls, "StartFire", NULL);
-        g_fn_stopfire  = cheat_member(g_pc_cls, "StopFire", NULL);
+        /* Walk SuperField chain (WillowPlayerController -> GearboxPlayerController -> PlayerController) */
+        uint64_t cls = g_pc_cls;
+        for (int depth = 0; depth < 8 && cls >= 0x1000000000ull && cls < 0x8000000000ull; depth++) {
+            if (!g_fn_startfire) g_fn_startfire = cheat_member(cls, "StartFire", NULL);
+            if (!g_fn_stopfire)  g_fn_stopfire  = cheat_member(cls, "StopFire", NULL);
+            if (g_fn_startfire && g_fn_stopfire) break;
+            /* SuperField / SuperStruct pointer on UClass (typically at +0x70 or +0x78) */
+            uint64_t sup1 = rd64(cls + 0x70);
+            uint64_t sup2 = rd64(cls + 0x78);
+            cls = (sup1 >= 0x1000000000ull && sup1 < 0x8000000000ull && sup1 != cls) ? sup1 : sup2;
+        }
+        if (!g_fn_startfire) {
+            uint64_t base_pc = cheat_class_with_member("PlayerController", "StartFire");
+            if (base_pc) {
+                g_fn_startfire = cheat_member(base_pc, "StartFire", NULL);
+                g_fn_stopfire  = cheat_member(base_pc, "StopFire", NULL);
+            }
+        }
+        if (g_fn_startfire) g_fire_funcs_checked = 1;
         cheat_log("[bl2-fire] StartFire=0x%llx StopFire=0x%llx",
                   (unsigned long long)g_fn_startfire, (unsigned long long)g_fn_stopfire);
     }
+
     if (g_fn_startfire) {
         uint8_t par[16] __attribute__((aligned(16)));
         memset(par, 0, sizeof(par));
