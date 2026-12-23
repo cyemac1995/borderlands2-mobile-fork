@@ -374,7 +374,6 @@ extern volatile int g_bl2_ads_held;
 extern volatile int g_bl2_manual_zl;
 extern volatile int g_bl2_ads_held;
 extern volatile int g_bl2_manual_zl;
-extern int dm_bl2_is_sniper_zoom(void);
 static void fill(NpadState *s, uint32_t id, uint32_t style) {
     pthread_once(&g_receipt_once, receipt_init);
     DM_PROF(0, "taps", ui_taps_step());
@@ -459,48 +458,11 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
     s->attributes = ATTR_CONNECTED;
 #endif
 
- static int s_zr_was = 0;
- static int s_rel_sniper_armed = 0;
- static uint64_t s_rel_fire_until_ns = 0;
- static uint64_t s_rel_zl_until_ns = 0;
- uint64_t hid_t = now_ns();
-
- int raw_zr = (s->buttons & DM_BTN_ZR) ? 1 : 0;
- int raw_zl = (s->buttons & DM_BTN_ZL) ? 1 : 0;
- int rel_weap = dm_bl2_is_sniper_zoom() ? 1 : 0;
-
- if (raw_zr) {
-     if (!s_zr_was) {
-         s_zr_was = 1;
-         /* Arm release-to-fire only when holding Sniper/Launcher without manual ZL */
-         s_rel_sniper_armed = (rel_weap && !raw_zl) ? 1 : 0;
-     }
-     if (s_rel_sniper_armed) {
-         /* While thumb is held on ZR: zoom in (ZL) and suppress shot until release */
-         s->buttons |= DM_BTN_ZL;
-         s->buttons &= ~DM_BTN_ZR;
-     }
- } else {
-     if (s_zr_was && s_rel_sniper_armed) {
-         /* Thumb lifted off ZR: fire 1 shot (140 ms ZR) and hold scope steady (200 ms ZL) */
-         s_rel_fire_until_ns = hid_t + 140000000ull;
-         s_rel_zl_until_ns   = hid_t + 200000000ull;
-     }
-     s_zr_was = 0;
-     s_rel_sniper_armed = 0;
- }
-
- if (hid_t < s_rel_fire_until_ns) {
-     s->buttons |= (DM_BTN_ZR | DM_BTN_ZL);
- } else if (hid_t < s_rel_zl_until_ns) {
-     s->buttons |= DM_BTN_ZL;
- }
-
-     int zl_now = (s->buttons & DM_BTN_ZL) ? 1 : 0;
-    int zr_now = (s->buttons & DM_BTN_ZR) ? 1 : 0;
-    if (!zl_now) g_bl2_manual_zl = 0;
-    else if (!zr_now) g_bl2_manual_zl = 1;
-    g_bl2_ads_held = zl_now;
+ int zl_now = (s->buttons & DM_BTN_ZL) ? 1 : 0;
+ int zr_now = (s->buttons & DM_BTN_ZR) ? 1 : 0;
+ if (!zl_now) g_bl2_manual_zl = 0;
+ else if (!zr_now) g_bl2_manual_zl = 1;
+ g_bl2_ads_held = zl_now;
 
     atomic_store_explicit(&g_sampled_right,(uint32_t)s->rx|((uint64_t)(uint32_t)s->ry<<32),memory_order_release);
     receipt(s, id, style, km, read_start_ns);
