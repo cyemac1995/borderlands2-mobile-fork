@@ -684,26 +684,27 @@ private final Runnable fpsTick = new Runnable() {
         } else {
             zlDownAt = 0;
         }
-        if (autoAdsFire) {
+        boolean sniperNow = false;
+        if (zrHeld && zrDownAt == 0) {
+            try { sniperNow = DmActivity.nativeIsSniperZoom(); } catch (Throwable ignored) {}
+        }
+        if (autoAdsFire || sniperNow || sniperWasZoomed || nowMs < sniperReleaseUntil) {
             if (zrHeld) {
                 if (zrDownAt == 0) {
                     zrDownAt = nowMs;
-                    boolean sniper = false;
-                    try { sniper = DmActivity.nativeIsSniperZoom(); } catch (Throwable ignored) {}
-                    /* Lock sniper quick-scope mode at the moment ZR is pressed (before auto-ZL is sent!) */
-                    sniperWasZoomed = (sniper && !manualZlHeld);
+                    sniperWasZoomed = (sniperNow && !manualZlHeld);
                 }
-                want.add(KeyEvent.KEYCODE_SHIFT_LEFT); // Hold ADS (ZL) while holding Fire
+                want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
                 if (sniperWasZoomed) {
-                    want.remove(KeyEvent.KEYCODE_CTRL_LEFT); // Suppress shot until thumb release
-                } else if (!manualZlHeld && nowMs - zrDownAt < 140) {
-                    want.remove(KeyEvent.KEYCODE_CTRL_LEFT); // Brief ADS lead-in on non-snipers
+                    want.remove(KeyEvent.KEYCODE_CTRL_LEFT);
+                } else if (autoAdsFire && !manualZlHeld && nowMs - zrDownAt < 140) {
+                    want.remove(KeyEvent.KEYCODE_CTRL_LEFT);
                     postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 145);
                 }
             } else {
                 if (zrDownAt != 0 && sniperWasZoomed) {
-                    sniperReleaseUntil = nowMs + 100; // Fire 1 sniper shot on thumb release!
-                    postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 105);
+                    sniperReleaseUntil = nowMs + 120;
+                    postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 125);
                 }
                 zrDownAt = 0;
                 sniperWasZoomed = false;
