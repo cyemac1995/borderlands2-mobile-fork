@@ -1745,54 +1745,89 @@ static int g_cam_fov_off = -1;
 static float g_base_fov = 85.0f;
 static float g_weap_zoom_fov = 0.0f;
 
+static int g_fov_is_pc = 0;
+
 static float bl2_read_live_fov(uintptr_t pc, float base_fov, int ads_active) {
-    static float s_hip_snap[0x180];
+    /* Scan +0x50 .. +0x1400 (0x4EC floats) on both PlayerCamera (cam) and PlayerController (pc) */
+    enum { SCAN_OFF = 0x50, SCAN_CNT = 0x4EC };
+    static float s_cam_hip[SCAN_CNT];
+    static float s_pc_hip[SCAN_CNT];
     static int s_hip_valid = 0;
 
+    uint64_t cam = 0;
     if (g_cam_off >= 0) {
-        uint64_t cam = rd64(pc + g_cam_off);
-        if (cam >= 0x1000000000ull && cam < 0x8000000000ull) {
-            /* 1. Already locked onto PlayerCamera's live FOV offset: read true FOV directly */
-            if (g_cam_fov_off >= 0) {
-                uint32_t bits = (uint32_t)rd32(cam + g_cam_fov_off);
-                float cf = 0.0f;
-                memcpy(&cf, &bits, sizeof(cf));
-                if (cf >= 4.0f && cf <= 125.0f && cf == cf) {
-                    return cf;
-                }
-            }
+        uint64_t c = rd64(pc + g_cam_off);
+        if (c >= 0x1000000000ull && c < 0x8000000000ull) cam = c;
+    }
 
-            /* 2. Snapshot PlayerCamera floats during hip-fire (ads=0) */
-            if (!ads_active) {
-                for (int i = 0; i < 0x160; i++) {
-                    uint32_t bits = (uint32_t)rd32(cam + 0x50 + i * 4);
-                    float v = 0.0f;
-                    memcpy(&v, &bits, sizeof(v));
-                    s_hip_snap[i] = v;
-                }
-                s_hip_valid = 1;
-            } else if (s_hip_valid && g_cam_fov_off < 0) {
-                /* 3. During ADS (ads=1): find the float that was ~base_fov at hip-fire and dropped on zoom */
-                for (int i = 0; i < 0x160; i++) {
-                    float hv = s_hip_snap[i];
-                    if (hv != hv || __builtin_fabsf(hv - base_fov) > 2.5f) continue;
-                    int off = 0x50 + i * 4;
-                    uint32_t bits = (uint32_t)rd32(cam + off);
-                    float zv = 0.0f;
-                    memcpy(&zv, &bits, sizeof(zv));
-                    if (zv >= 4.0f && zv < base_fov - 3.0f && zv == zv) {
-                        g_cam_fov_off = off;
-                        cheat_log("[bl2-fov] LOCKED live PlayerCamera FOV @+0x%x (hip=%.1f -> zoom=%.2f)",
-                                  g_cam_fov_off, hv, zv);
-                        return zv;
-                    }
-                }
+    /* 1. Already locked onto the live engine FOV offset: read true FOV directly every frame */
+    if (g_cam_fov_off >= 0) {
+        uintptr_t base_ptr = g_fov_is_pc ? pc : cam;
+        if (base_ptr) {
+            uint32_t bits = (uint32_t)rd32(base_ptr + g_cam_fov_off);
+            float cf = 0.0f;
+            memcpy(&cf, &bits, sizeof(cf));
+            if (cf >= 4.0f && cf <= 125.0f && cf == cf) {
+                return cf;
             }
         }
     }
 
-    /* Fallback while PlayerCamera is initializing */
-    if (!ads_active) return base_fov;
+    /* 2. Snapshot floats on cam & pc during hip-fire (ads=0) */
+    if (!ads_active) {
+        for (int i = 0; i < SCAN_CNT; i++) {
+            int off = SCAN_OFF + i * 4;
+            if (cam) {
+                uint32_t b1 = (uint32_t)rd32(cam + off);
+                memcpy(&s_cam_hip[i], &b1, sizeof(float));
+            } else {
+                s_cam_hip[i] = 0.0f;
+            }
+            uint32_t b2 = (uint32_t)rd32(pc + off);
+            memcpy(&s_pc_hip[i], &b2, sizeof(float));
+        }
+        s_hip_valid = 1;
+        return base_fov;
+    }
+
+    /* 3. During ADS (ads=1): find the live float that was ~base_fov at hip-fire and dropped on zoom */
+    if (s_hip_valid && g_cam_fov_off < 0) {
+        if (cam) {
+            for (int i = 0; i < SCAN_CNT; i++) {
+                float hv = s_cam_hip[i];
+                if (hv != hv || __builtin_fabsf(hv - base_fov) > 2.5f) continue;
+                int off = SCAN_OFF + i * 4;
+                uint32_t bits = (uint32_t)rd32(cam + off);
+                float zv = 0.0f;
+                memcpy(&zv, &bits, sizeof(zv));
+                if (zv >= 4.0f && zv < base_fov - 3.0f && zv == zv) {
+                    g_cam_fov_off = off;
+                    g_fov_is_pc = 0;
+                    cheat_log("[bl2-fov] LOCKED live FOV @cam+0x%x (hip=%.1f -> zoom=%.2f)",
+                              g_cam_fov_off, hv, zv);
+                    return zv;
+                }
+            }
+        }
+        for (int i = 0; i < SCAN_CNT; i++) {
+            float hv = s_pc_hip[i];
+            if (hv != hv || __builtin_fabsf(hv - base_fov) > 2.5f) continue;
+            int off = SCAN_OFF + i * 4;
+            if (off == g_pc_fov_off) continue; /* Skip static DefaultFOV */
+            uint32_t bits = (uint32_t)rd32(pc + off);
+            float zv = 0.0f;
+            memcpy(&zv, &bits, sizeof(zv));
+            if (zv >= 4.0f && zv < base_fov - 3.0f && zv == zv) {
+                g_cam_fov_off = off;
+                g_fov_is_pc = 1;
+                cheat_log("[bl2-fov] LOCKED live FOV @pc+0x%x (hip=%.1f -> zoom=%.2f)",
+                          g_cam_fov_off, hv, zv);
+                return zv;
+            }
+        }
+    }
+
+    /* Fallback only before first ADS zoom locks on */
     if (g_weap_zoom_fov >= 4.0f && g_weap_zoom_fov < base_fov - 1.0f) return g_weap_zoom_fov;
     return base_fov;
 }
