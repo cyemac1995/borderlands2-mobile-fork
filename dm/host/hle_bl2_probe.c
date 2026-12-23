@@ -1642,6 +1642,7 @@ extern volatile int g_bl2_manual_zl;
 static double g_smooth_dx, g_smooth_dy;
 static double g_rem_p, g_rem_y;
 static int g_cam_off = -1, g_pc_fov_off = -1;
+static int g_pawn_off = -1, g_weap_off = -1;
 static uint64_t g_fn_getfov;
 
 static volatile int g_rot_ready;
@@ -1663,8 +1664,15 @@ static void bl2_find_turn_offsets(void) {
                    (cheat_name_is(o, "DesiredFOV") || cheat_name_is(o, "FOVAngle"))) {
             g_pc_fov_off = off;
             cheat_log("[bl2-rot] LOCKED PC.FOV @+0x%x", g_pc_fov_off);
+        } else if (g_pawn_off < 0 && esz == 8 && off >= 0x80 && off < 0x400 && cheat_name_is(o, "Pawn")) {
+            g_pawn_off = off;
+            cheat_log("[bl2-rot] LOCKED Pawn @+0x%x", g_pawn_off);
+        } else if (g_weap_off < 0 && esz == 8 && off >= 0x100 && off < 0x800 && cheat_name_is(o, "Weapon")) {
+            g_weap_off = off;
+            cheat_log("[bl2-rot] LOCKED Weapon @+0x%x", g_weap_off);
         }
     }
+
     uint64_t cam_cls = cheat_class_with_member("Camera", "GetFOVAngle");
     if (!cam_cls) cam_cls = cheat_class_with_member("PlayerCamera", "GetFOVAngle");
     if (cam_cls) {
@@ -1727,77 +1735,55 @@ __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
     return __atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED);
 }
 
-static int g_locked_fov_off = -1;
-static uint8_t g_pc_hip_mask[0xc00 / 4];
-static uint8_t g_cam_hip_mask[0x1000 / 4];
-static volatile uint32_t g_pe_zoom_fov_bits = 0;
-static volatile int g_pe_is_zoomed = 0;
-
-static float bl2_get_pe_zoom_fov(void) {
-    uint32_t b = __atomic_load_n(&g_pe_zoom_fov_bits, __ATOMIC_RELAXED);
-    float f = 0.0f;
-    memcpy(&f, &b, 4);
-    return f;
-}
-
-static void bl2_set_pe_zoom_fov(float f) {
-    uint32_t b = 0;
-    memcpy(&b, &f, 4);
-    __atomic_store_n(&g_pe_zoom_fov_bits, b, __ATOMIC_RELAXED);
-}
-
-static float bl2_read_live_fov(uintptr_t pc, float *out_fn_fov, float *out_base_fov) {
-    float zf = bl2_get_pe_zoom_fov();
-    if (out_fn_fov) *out_fn_fov = zf;
-    if (pc < 0x1000000000ull || pc >= 0x8000000000ull) return 100.0f;
-
-    static float s_hip_fov = 85.0f;
-    float best_zoom = s_hip_fov;
-    int best_off = -1;
-
-    int zst = __atomic_load_n(&g_pe_is_zoomed, __ATOMIC_RELAXED);
-    if (zf >= 5.0f && zf < (s_hip_fov - 4.0f)) {
-        best_zoom = zf;
-        best_off = 0x30001;
-    } else if (zst > 0) {
-        best_zoom = s_hip_fov * 0.45f;
-        best_off = 0x30002;
-    }
-
-    for (int off = 0x80; off < 0xc00; off += 4) {
-        float f = 0.0f;
-        if (!safe_read(pc + off, &f, 4)) continue;
-        int idx = off >> 2;
-        if (f >= 65.0f && f <= 115.0f) {
-            g_pc_hip_mask[idx] = 1;
-            if (f > s_hip_fov && f <= 110.0f) s_hip_fov = f;
-        } else if (g_pc_hip_mask[idx] && f >= 5.0f && f < (s_hip_fov - 4.0f) && f < best_zoom) {
-            best_zoom = f;
-            best_off = 0x10000 | off;
+static void bl2_poll_equipped_weapon(uintptr_t pc) {
+    static uint64_t s_last_weap = 0;
+    if (g_pawn_off < 0 || g_weap_off < 0 || g_names_n < 256) return;
+    uint64_t pawn = rd64(pc + g_pawn_off);
+    if (pawn < 0x1000000000ull || pawn >= 0x8000000000ull) return;
+    uint64_t weap = rd64(pawn + g_weap_off);
+    if (weap < 0x1000000000ull || weap >= 0x8000000000ull) {
+        if (s_last_weap != 0) {
+            s_last_weap = 0;
+            __atomic_store_n(&g_sniper_equipped, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_optic_zoom_tier, 1, __ATOMIC_RELAXED);
         }
+        return;
     }
+    if (weap == s_last_weap) return;
+    s_last_weap = weap;
 
-    if (g_cam_off > 0) {
-        uint64_t cam = rd64(pc + g_cam_off);
-        if (cam >= 0x1000000000ull && cam < 0x8000000000ull) {
-            for (int off = 0x80; off < 0x1000; off += 4) {
-                float f = 0.0f;
-                if (!safe_read(cam + off, &f, 4)) continue;
-                int idx = off >> 2;
-                if (f >= 65.0f && f <= 115.0f) {
-                    g_cam_hip_mask[idx] = 1;
-                    if (f > s_hip_fov && f <= 110.0f) s_hip_fov = f;
-                } else if (g_cam_hip_mask[idx] && f >= 5.0f && f < (s_hip_fov - 4.0f) && f < best_zoom) {
-                    best_zoom = f;
-                    best_off = 0x20000 | off;
-                }
+    int is_sniper = 0;
+    int sight_tier = 1;
+    char wtype_nm[80] = "unknown", sight_nm[80] = "none";
+
+    for (int off = 0x180; off <= 0x480; off += 8) {
+        uint64_t sub = rd64(weap + off);
+        if (sub < 0x1000000000ull || sub >= 0x8000000000ull) continue;
+        int32_t idx = rd32(sub + 0x48);
+        if (idx < g_cheat_off) continue;
+        char nm[80];
+        if (!names_get((uint64_t)(idx - g_cheat_off), nm, sizeof nm)) continue;
+        if (bl2_name_has_ci(nm, "WeaponType") || bl2_name_has_ci(nm, "Weap_")) {
+            snprintf(wtype_nm, sizeof wtype_nm, "%s", nm);
+            if (bl2_name_has_ci(nm, "Sniper")) is_sniper = 1;
+        } else if (bl2_name_has_ci(nm, "Sight_") || bl2_name_has_ci(nm, "Scope")) {
+            snprintf(sight_nm, sizeof sight_nm, "%s", nm);
+            if (bl2_name_has_ci(nm, "None") || bl2_name_has_ci(nm, "Iron")) {
+                sight_tier = 0;
+            } else if (bl2_name_has_ci(nm, "Jakobs") || bl2_name_has_ci(nm, "Hyperion") ||
+                       bl2_name_has_ci(nm, "Maliwan") || bl2_name_has_ci(nm, "Vladof") ||
+                       bl2_name_has_ci(nm, "Torgue") || bl2_name_has_ci(nm, "Zoom") ||
+                       bl2_name_has_ci(nm, "Scope")) {
+                sight_tier = 2;
+            } else {
+                sight_tier = 1;
             }
         }
     }
-
-    if (out_base_fov) *out_base_fov = s_hip_fov;
-    g_locked_fov_off = best_off;
-    return (best_off > 0) ? best_zoom : s_hip_fov;
+    if (is_sniper) sight_tier = 3;
+    __atomic_store_n(&g_sniper_equipped, is_sniper, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_optic_zoom_tier, sight_tier, __ATOMIC_RELAXED);
+    cheat_log("[bl2-weap] EQUIPPED type=%s sight=%s -> sniper=%d tier=%d", wtype_nm, sight_nm, is_sniper, sight_tier);
 }
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
@@ -1812,13 +1798,11 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         g_pitch_offs[0] = 0xa4; g_num_pitch = 1;
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
         g_mirrors_done  = 0;
-        g_locked_fov_off = -1;
-        memset(g_pc_hip_mask, 0, sizeof g_pc_hip_mask);
-        memset(g_cam_hip_mask, 0, sizeof g_cam_hip_mask);
         cheat_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
         __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
 
+    bl2_poll_equipped_weapon(pc);
     int is_sniper_ads = (g_bl2_ads_held && __atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED)) ? 1 : 0;
     __atomic_store_n(&g_is_sniper_zoom, is_sniper_ads, __ATOMIC_RELAXED);
 
@@ -1909,40 +1893,9 @@ static void pe_hook(void *obj, void *fn, void *parms, void *res) {
             bl2_apply_direct_touch_look(obj);
         }
     }
-    // Track active weapon class and equipped optic/sight part in real time (zero syscalls)
-    if (obj && g_names_n >= 256) {
-        int32_t oidx = *(int32_t *)((uintptr_t)obj + 0x48);
-        if (oidx >= g_cheat_off) {
-            char oname[80];
-            if (names_get((uint64_t)(oidx - g_cheat_off), oname, sizeof oname)) {
-                if (bl2_name_has_ci(oname, "Sniper")) {
-                    if (!__atomic_exchange_n(&g_sniper_equipped, 1, __ATOMIC_RELAXED)) {
-                        cheat_log("[bl2-weap] Sniper equipped (%s) -> release-to-fire ON", oname);
-                    }
-                    __atomic_store_n(&g_optic_zoom_tier, 3, __ATOMIC_RELAXED);
-                } else if (bl2_name_has_ci(oname, "AssaultRifle") || bl2_name_has_ci(oname, "SMG") ||
-                           bl2_name_has_ci(oname, "Pistol") || bl2_name_has_ci(oname, "Shotgun") ||
-                           bl2_name_has_ci(oname, "Launcher")) {
-                    if (__atomic_exchange_n(&g_sniper_equipped, 0, __ATOMIC_RELAXED)) {
-                        cheat_log("[bl2-weap] Regular gun equipped (%s) -> auto-fire ON", oname);
-                    }
-                } else if (bl2_name_has_ci(oname, "Sight_") || bl2_name_has_ci(oname, "Scope")) {
-                    if (bl2_name_has_ci(oname, "None") || bl2_name_has_ci(oname, "Iron")) {
-                        __atomic_store_n(&g_optic_zoom_tier, 0, __ATOMIC_RELAXED);
-                    } else if (bl2_name_has_ci(oname, "Jakobs") || bl2_name_has_ci(oname, "Hyperion") ||
-                               bl2_name_has_ci(oname, "Maliwan") || bl2_name_has_ci(oname, "Vladof") ||
-                               bl2_name_has_ci(oname, "Torgue") || bl2_name_has_ci(oname, "Zoom") ||
-                               bl2_name_has_ci(oname, "Scope")) {
-                        __atomic_store_n(&g_optic_zoom_tier, 2, __ATOMIC_RELAXED);
-                    } else {
-                        __atomic_store_n(&g_optic_zoom_tier, 1, __ATOMIC_RELAXED);
-                    }
-                }
-            }
-        }
-    }
     g_pe_orig(obj, fn, parms, res);
 }
+
 
 // 最小 ARM64 hook：目标前 16 字节搬到跳板（+ ldr x16/br 回 target+16），再在目标写 ldr x16/br 到 hook
 static int bl2_hook(uint64_t addr, void *hookfn, void **orig) {
