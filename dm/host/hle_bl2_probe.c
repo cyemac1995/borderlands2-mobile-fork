@@ -1796,34 +1796,63 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     if (weap == s_last_weap) return;
     s_last_weap = weap;
 
+    /* 1. Release-to-fire ONLY for Sniper Rifles (t_idx == 1) */
     uint64_t type_obj = rd64(weap + 0x2b8);
     int32_t t_idx = (type_obj >= 0x1000000000ull && type_obj < 0x8000000000ull) ? rd32(type_obj + 0x48) : -1;
     int is_sniper = (t_idx == 1) ? 1 : 0;
-    int is_launcher = (t_idx == 0) ? 1 : 0;
-    int release_fire = (is_sniper || is_launcher) ? 1 : 0;
-    __atomic_store_n(&g_sniper_equipped, release_fire, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_sniper_equipped, is_sniper, __ATOMIC_RELAXED);
 
-    /* Read ZoomedFOV property offset on WillowWeapon once, or use per-weapon FOV */
-    static int s_zfov_off = -2;
-    if (s_zfov_off == -2) {
+    /* 2. Read real ZoomedFOV from WillowWeapon OR SightPartDefinition (+0x488) */
+    static int s_w_zfov_off = -2;
+    static int s_s_zfov_off = -2;
+    uint64_t sight_obj = rd64(weap + 0x488);
+    int sight_ok = (sight_obj >= 0x1000000000ull && sight_obj < 0x8000000000ull);
+
+    if (s_w_zfov_off == -2) {
         uint64_t wcls = rd64(weap + 0x50);
-        s_zfov_off = wcls ? prop_off(wcls, "ZoomedFOV", NULL) : -1;
-        if (s_zfov_off >= 0) cheat_log("[bl2-weap] LOCKED ZoomedFOV @+0x%x", s_zfov_off);
+        if (wcls) {
+            s_w_zfov_off = prop_off(wcls, "ZoomedFOV", NULL);
+            if (s_w_zfov_off < 0) s_w_zfov_off = prop_off(wcls, "ZoomFOV", NULL);
+        }
+    }
+    if (s_s_zfov_off == -2 && sight_ok) {
+        uint64_t scls = rd64(sight_obj + 0x50);
+        if (scls) {
+            s_s_zfov_off = prop_off(scls, "ZoomedFOV", NULL);
+            if (s_s_zfov_off < 0) s_s_zfov_off = prop_off(scls, "ZoomFOV", NULL);
+            if (s_s_zfov_off < 0) s_s_zfov_off = prop_off(scls, "FieldOfView", NULL);
+        }
     }
 
     float zfov = 0.0f;
-    if (s_zfov_off >= 0) {
-        uint32_t bits = (uint32_t)rd32(weap + s_zfov_off);
+    if (s_w_zfov_off >= 0) {
+        uint32_t bits = (uint32_t)rd32(weap + s_w_zfov_off);
         memcpy(&zfov, &bits, sizeof(zfov));
     }
-    if (zfov < 4.0f || zfov > 75.0f || zfov != zfov) {
-        /* Sniper=10.5° (0.10x precise aim), Pistol=45.0° (0.45x), Launcher=68.0° (0.74x), Other=55.0° (0.57x) */
-        zfov = is_sniper ? 10.5f : (is_launcher ? 68.0f : (t_idx == 46 ? 45.0f : 55.0f));
+    if ((zfov < 4.0f || zfov > 78.0f || zfov != zfov) && sight_ok && s_s_zfov_off >= 0) {
+        uint32_t bits = (uint32_t)rd32(sight_obj + s_s_zfov_off);
+        memcpy(&zfov, &bits, sizeof(zfov));
+    }
+
+    /* 3. Individualized per-sight + per-weapon zoom FOV so every weapon/optic scales differently */
+    int32_t s_idx = sight_ok ? rd32(sight_obj + 0x48) : -1;
+    if (zfov < 4.0f || zfov > 78.0f || zfov != zfov) {
+        if (is_sniper) {
+            zfov = (s_idx == 63733) ? 8.5f : 10.5f;   /* High-zoom vs standard sniper scope */
+        } else if (s_idx == 63733) {
+            zfov = 28.0f;                              /* High-magnification pistol/AR/SMG scope */
+        } else if (s_idx == 86712) {
+            zfov = 38.0f;                              /* Medium-zoom optic */
+        } else if (t_idx == 46) {
+            zfov = 48.0f;                              /* Pistol reflex / iron sight */
+        } else {
+            zfov = 55.0f;                              /* Standard iron sight / AR / SMG / launcher */
+        }
     }
     g_weap_zoom_fov = zfov;
 
-    cheat_log("[bl2-weap] EQUIPPED weap=0x%llx type=%d rel_fire=%d zoom_fov=%.1f",
-              (unsigned long long)weap, t_idx, release_fire, zfov);
+    cheat_log("[bl2-weap] EQUIPPED weap=0x%llx type=%d sight=%d sniper=%d zoom_fov=%.1f",
+              (unsigned long long)weap, t_idx, s_idx, is_sniper, zfov);
 }
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
@@ -1864,23 +1893,23 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
     double raw_dy = g_bl2_drain_y;
 
  /* Hip-fire is strictly 1.0x; ADS scales per weapon's scope FOV */
- double fov_mult = 1.0;
- if (ads_active) {
-     const char *ae = getenv("DM_ADS_SENS");
-     if (ae && *ae && atof(ae) > 0.05) {
-         fov_mult = atof(ae);
-     } else if (__atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED) && live_fov <= 20.0f) {
-         fov_mult = 0.055;
-     } else if (live_fov < g_base_fov - 1.0f && live_fov >= 4.0f) {
-         double half_live = (double)live_fov * 0.008726646259971648;
-         double half_base = (double)g_base_fov * 0.008726646259971648;
-         fov_mult = __builtin_tan(half_live) / __builtin_tan(half_base);
-         if (fov_mult < 0.08) fov_mult = 0.08;
-         if (fov_mult > 1.00) fov_mult = 1.00;
-     } else {
-         fov_mult = is_sniper_ads ? 0.22 : 0.45;
-     }
- }
+     double fov_mult = 1.0;
+    if (ads_active) {
+        const char *ae = getenv("DM_ADS_SENS");
+        if (ae && *ae && atof(ae) > 0.05) {
+            fov_mult = atof(ae);
+        } else if (is_sniper_ads) {
+            fov_mult = 0.055;
+        } else if (live_fov < g_base_fov - 1.0f && live_fov >= 4.0f) {
+            double half_live = (double)live_fov * 0.008726646259971648;
+            double half_base = (double)g_base_fov * 0.008726646259971648;
+            fov_mult = __builtin_tan(half_live) / __builtin_tan(half_base);
+            if (fov_mult < 0.08) fov_mult = 0.08;
+            if (fov_mult > 1.00) fov_mult = 1.00;
+        } else {
+            fov_mult = 0.55;
+        }
+    }
 
  static int s_last_ads = -1;
  static float s_last_logged_fov = 0.0f;
