@@ -1746,36 +1746,54 @@ static float g_base_fov = 85.0f;
 static float g_weap_zoom_fov = 0.0f;
 
 static float bl2_read_live_fov(uintptr_t pc, float base_fov, int ads_active) {
-    if (!ads_active) return base_fov;
+    static float s_hip_snap[0x180];
+    static int s_hip_valid = 0;
 
-    /* 1. Try PlayerCamera if valid */
     if (g_cam_off >= 0) {
         uint64_t cam = rd64(pc + g_cam_off);
         if (cam >= 0x1000000000ull && cam < 0x8000000000ull) {
+            /* 1. Already locked onto PlayerCamera's live FOV offset: read true FOV directly */
             if (g_cam_fov_off >= 0) {
                 uint32_t bits = (uint32_t)rd32(cam + g_cam_fov_off);
-                float v = 0.0f;
-                memcpy(&v, &bits, sizeof(v));
-                if (v >= 4.0f && v < base_fov - 1.0f && v == v) return v;
-            } else {
-                for (int off = 0x100; off <= 0x1000; off += 4) {
-                    uint32_t bits = (uint32_t)rd32(cam + off);
+                float cf = 0.0f;
+                memcpy(&cf, &bits, sizeof(cf));
+                if (cf >= 4.0f && cf <= 125.0f && cf == cf) {
+                    return cf;
+                }
+            }
+
+            /* 2. Snapshot PlayerCamera floats during hip-fire (ads=0) */
+            if (!ads_active) {
+                for (int i = 0; i < 0x160; i++) {
+                    uint32_t bits = (uint32_t)rd32(cam + 0x50 + i * 4);
                     float v = 0.0f;
                     memcpy(&v, &bits, sizeof(v));
-                    if (v >= 5.0f && v < base_fov - 4.0f && v == v) {
+                    s_hip_snap[i] = v;
+                }
+                s_hip_valid = 1;
+            } else if (s_hip_valid && g_cam_fov_off < 0) {
+                /* 3. During ADS (ads=1): find the float that was ~base_fov at hip-fire and dropped on zoom */
+                for (int i = 0; i < 0x160; i++) {
+                    float hv = s_hip_snap[i];
+                    if (hv != hv || __builtin_fabsf(hv - base_fov) > 2.5f) continue;
+                    int off = 0x50 + i * 4;
+                    uint32_t bits = (uint32_t)rd32(cam + off);
+                    float zv = 0.0f;
+                    memcpy(&zv, &bits, sizeof(zv));
+                    if (zv >= 4.0f && zv < base_fov - 3.0f && zv == zv) {
                         g_cam_fov_off = off;
-                        cheat_log("[bl2-fov] LOCKED cam+0x%x (zoomed=%.2f base=%.1f)", off, v, base_fov);
-                        return v;
+                        cheat_log("[bl2-fov] LOCKED live PlayerCamera FOV @+0x%x (hip=%.1f -> zoom=%.2f)",
+                                  g_cam_fov_off, hv, zv);
+                        return zv;
                     }
                 }
             }
         }
     }
 
-    /* 2. Fallback if cam == 0: use the equipped weapon's real ZoomedFOV */
-    if (g_weap_zoom_fov >= 4.0f && g_weap_zoom_fov < base_fov - 1.0f) {
-        return g_weap_zoom_fov;
-    }
+    /* Fallback while PlayerCamera is initializing */
+    if (!ads_active) return base_fov;
+    if (g_weap_zoom_fov >= 4.0f && g_weap_zoom_fov < base_fov - 1.0f) return g_weap_zoom_fov;
     return base_fov;
 }
 
