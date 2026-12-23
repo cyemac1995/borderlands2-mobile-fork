@@ -1755,22 +1755,28 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     int is_sniper = 0;
     int sight_tier = 1;
     char wtype_nm[80] = "unknown", sight_nm[80] = "none";
+    char dump[320] = "";
+    size_t dlen = 0;
 
-    // Scan entire WillowWeapon struct (0x100..0x900) for WeaponType & Sight/Scope UObject pointers
-    for (int off = 0x100; off <= 0x900; off += 8) {
+    for (int off = 0x00; off <= 0xc00; off += 8) {
         uint64_t sub = rd64(weap + off);
         if (sub < 0x1000000000ull || sub >= 0x8000000000ull) continue;
         int32_t idx = rd32(sub + 0x48);
         if (idx < g_cheat_off) continue;
         char nm[80];
         if (!names_get((uint64_t)(idx - g_cheat_off), nm, sizeof nm)) continue;
+        if (dlen < sizeof(dump) - 40 && off >= 0x40) {
+            dlen += (size_t)snprintf(dump + dlen, sizeof(dump) - dlen, "%s+0x%x:%s", dlen ? " " : "", off, nm);
+        }
 
-        if (bl2_name_has_ci(nm, "Sniper")) {
+        if (bl2_name_has_ci(nm, "Sniper") || strncasecmp(nm, "SR_", 3) == 0 || bl2_name_has_ci(nm, "_SR_")) {
             is_sniper = 1;
             snprintf(wtype_nm, sizeof wtype_nm, "%s(@+0x%x)", nm, off);
         } else if (bl2_name_has_ci(nm, "AssaultRifle") || bl2_name_has_ci(nm, "SMG") ||
                    bl2_name_has_ci(nm, "Pistol") || bl2_name_has_ci(nm, "Shotgun") ||
-                   bl2_name_has_ci(nm, "Launcher") || bl2_name_has_ci(nm, "WeaponType")) {
+                   bl2_name_has_ci(nm, "Launcher") || bl2_name_has_ci(nm, "WeaponType") ||
+                   strncasecmp(nm, "AR_", 3) == 0 || strncasecmp(nm, "SG_", 3) == 0 ||
+                   strncasecmp(nm, "RL_", 3) == 0 || strncasecmp(nm, "PS_", 3) == 0) {
             snprintf(wtype_nm, sizeof wtype_nm, "%s(@+0x%x)", nm, off);
         }
 
@@ -1791,9 +1797,9 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     if (is_sniper) sight_tier = 3;
     __atomic_store_n(&g_sniper_equipped, is_sniper, __ATOMIC_RELAXED);
     __atomic_store_n(&g_optic_zoom_tier, sight_tier, __ATOMIC_RELAXED);
-    cheat_log("[bl2-weap] EQUIPPED type=%s sight=%s -> sniper=%d tier=%d", wtype_nm, sight_nm, is_sniper, sight_tier);
+    cheat_log("[bl2-weap] EQUIPPED type=%s sight=%s -> sniper=%d tier=%d | objs=[%s]",
+              wtype_nm, sight_nm, is_sniper, sight_tier, dump);
 }
-
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
