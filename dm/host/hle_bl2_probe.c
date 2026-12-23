@@ -1865,33 +1865,35 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
     double raw_dx = g_bl2_drain_x;
     double raw_dy = g_bl2_drain_y;
 
-    /* Hip-fire is strictly 1.0x; ADS scales per weapon's scope FOV */
-    double fov_mult = 1.0;
-    if (ads_active) {
-        const char *ae = getenv("DM_ADS_SENS");
-        if (ae && *ae && atof(ae) > 0.05) {
-            fov_mult = atof(ae);
-        } else if (live_fov < g_base_fov - 1.0f && live_fov >= 4.0f) {
-            double half_live = (double)live_fov * 0.008726646259971648;
-            double half_base = (double)g_base_fov * 0.008726646259971648;
-            fov_mult = __builtin_tan(half_live) / __builtin_tan(half_base);
-            if (fov_mult < 0.08) fov_mult = 0.08;
-            if (fov_mult > 1.00) fov_mult = 1.00;
-        } else {
-            fov_mult = is_sniper_ads ? 0.22 : 0.45;
-        }
-    }
+ /* Hip-fire is strictly 1.0x; ADS scales per weapon's scope FOV */
+ double fov_mult = 1.0;
+ if (ads_active) {
+     const char *ae = getenv("DM_ADS_SENS");
+     if (ae && *ae && atof(ae) > 0.05) {
+         fov_mult = atof(ae);
+     } else if (__atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED) && live_fov <= 20.0f) {
+         fov_mult = 0.055;
+     } else if (live_fov < g_base_fov - 1.0f && live_fov >= 4.0f) {
+         double half_live = (double)live_fov * 0.008726646259971648;
+         double half_base = (double)g_base_fov * 0.008726646259971648;
+         fov_mult = __builtin_tan(half_live) / __builtin_tan(half_base);
+         if (fov_mult < 0.08) fov_mult = 0.08;
+         if (fov_mult > 1.00) fov_mult = 1.00;
+     } else {
+         fov_mult = is_sniper_ads ? 0.22 : 0.45;
+     }
+ }
 
-    static int s_last_ads = -1;
-    static float s_last_logged_fov = 0.0f;
-    if (ads_active != s_last_ads || (ads_active && __builtin_fabsf(live_fov - s_last_logged_fov) > 2.0f)) {
-        s_last_ads = ads_active;
-        s_last_logged_fov = live_fov;
-        cheat_log("[bl2-fov] ads=%d zl=%d sniper=%d base=%.1f live=%.2f mult=%.3f",
-                  (int)g_bl2_ads_held, (int)g_bl2_manual_zl, is_sniper_ads, g_base_fov, live_fov, fov_mult);
-    }
+ static int s_last_ads = -1;
+ static float s_last_logged_fov = 0.0f;
+ if (ads_active != s_last_ads || (ads_active && __builtin_fabsf(live_fov - s_last_logged_fov) > 2.0f)) {
+     s_last_ads = ads_active;
+     s_last_logged_fov = live_fov;
+     cheat_log("[bl2-fov] ads=%d zl=%d sniper=%d base=%.1f live=%.2f mult=%.3f",
+               (int)g_bl2_ads_held, (int)g_bl2_manual_zl, is_sniper_ads, g_base_fov, live_fov, fov_mult);
+ }
 
-    double eff_smooth = !ads_active ? 0.25 : (fov_mult <= 0.32 ? 0.60 : 0.45);
+    double eff_smooth = !ads_active ? 0.25 : 0.35;
     g_smooth_dx = g_smooth_dx * eff_smooth + raw_dx * (1.0 - eff_smooth);
     g_smooth_dy = g_smooth_dy * eff_smooth + raw_dy * (1.0 - eff_smooth);
 
