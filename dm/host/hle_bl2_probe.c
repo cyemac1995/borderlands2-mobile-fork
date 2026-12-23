@@ -1730,10 +1730,8 @@ static volatile int g_is_sniper_zoom;
 static volatile int g_sniper_equipped = 0;
 
 __attribute__((visibility("default"))) int dm_bl2_is_sniper_zoom(void) {
-    if (g_bl2_manual_zl) return 0;
     return __atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED);
 }
-
 
 static int bl2_obj_raw_idx(uint64_t obj, int32_t *out_idx) {
     if (obj < 0x1000000000ull || obj >= 0x8000000000ull) return 0;
