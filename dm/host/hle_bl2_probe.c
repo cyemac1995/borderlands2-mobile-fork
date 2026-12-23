@@ -1801,9 +1801,11 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     uint64_t type_obj = rd64(weap + 0x2b8);
     int32_t t_idx = (type_obj >= 0x1000000000ull && type_obj < 0x8000000000ull) ? rd32(type_obj + 0x48) : -1;
     int is_sniper = (t_idx == 1) ? 1 : 0;
-    __atomic_store_n(&g_sniper_equipped, is_sniper, __ATOMIC_RELAXED);
+    int is_launcher = (t_idx == 0) ? 1 : 0;
+    int release_fire = (is_sniper || is_launcher) ? 1 : 0;
+    __atomic_store_n(&g_sniper_equipped, release_fire, __ATOMIC_RELAXED);
 
-    /* Read ZoomedFOV property offset on WillowWeapon once, or read default per weapon type */
+    /* Read ZoomedFOV property offset on WillowWeapon once, or use per-weapon FOV */
     static int s_zfov_off = -2;
     if (s_zfov_off == -2) {
         uint64_t wcls = rd64(weap + 0x50);
@@ -1817,14 +1819,13 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
         memcpy(&zfov, &bits, sizeof(zfov));
     }
     if (zfov < 4.0f || zfov > 75.0f || zfov != zfov) {
-        /* Fallback by weapon type if ZoomedFOV is on a sub-object */
-        zfov = is_sniper ? 15.0f : (t_idx == 46 ? 45.0f : 50.0f);
+        /* Sniper=10.5° (0.10x precise aim), Pistol=45.0° (0.45x), Launcher=68.0° (0.74x), Other=55.0° (0.57x) */
+        zfov = is_sniper ? 10.5f : (is_launcher ? 68.0f : (t_idx == 46 ? 45.0f : 55.0f));
     }
     g_weap_zoom_fov = zfov;
 
-    cheat_log("[bl2-weap] EQUIPPED weap=0x%llx type=%d sniper=%d zoom_fov=%.1f",
-              (unsigned long long)weap, t_idx, is_sniper, zfov);
-}
+    cheat_log("[bl2-weap] EQUIPPED weap=0x%llx type=%d rel_fire=%d zoom_fov=%.1f",
+              (unsigned long long)weap, t_idx, release_fire, zfov);
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
