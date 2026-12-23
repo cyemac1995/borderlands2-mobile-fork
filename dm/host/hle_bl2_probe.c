@@ -1855,6 +1855,45 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
               (unsigned long long)weap, t_idx, s_idx, is_sniper, zfov);
 }
 
+static uint64_t g_fn_startfire = 0, g_fn_stopfire = 0;
+static int g_fire_funcs_checked = 0;
+static volatile int g_sniper_fire_pending = 0;
+static int64_t g_stopfire_at_ms = 0;
+
+/* Runs ONLY on the UE3 game thread inside pe_hook() */
+static void bl2_sniper_fire_game_thread(void) {
+    uintptr_t pc = (uintptr_t)g_pc_inst;
+    void *pe = g_proc_event ? (void *)(uintptr_t)g_proc_event : (void *)g_pe_orig;
+    if (!pc || !pe) return;
+
+    if (g_stopfire_at_ms > 0 && now_ms() >= g_stopfire_at_ms) {
+        g_stopfire_at_ms = 0;
+        if (g_fn_stopfire) {
+            uint8_t par[16] __attribute__((aligned(16)));
+            memset(par, 0, sizeof(par));
+            ((void (*)(void *, void *, void *, void *))pe)((void *)pc, (void *)(uintptr_t)g_fn_stopfire, par, NULL);
+        }
+    }
+
+    if (!__atomic_exchange_n(&g_sniper_fire_pending, 0, __ATOMIC_ACQ_REL)) return;
+
+    if (!g_fire_funcs_checked && g_pc_cls && g_gobj_data && g_gobj_num > 0) {
+        g_fire_funcs_checked = 1;
+        g_fn_startfire = cheat_member(g_pc_cls, "StartFire", NULL);
+        g_fn_stopfire  = cheat_member(g_pc_cls, "StopFire", NULL);
+        cheat_log("[bl2-fire] StartFire=0x%llx StopFire=0x%llx",
+                  (unsigned long long)g_fn_startfire, (unsigned long long)g_fn_stopfire);
+    }
+    if (g_fn_startfire) {
+        uint8_t par[16] __attribute__((aligned(16)));
+        memset(par, 0, sizeof(par));
+        ((void (*)(void *, void *, void *, void *))pe)((void *)pc, (void *)(uintptr_t)g_fn_startfire, par, NULL);
+        g_stopfire_at_ms = now_ms() + 60;
+        cheat_log("[bl2-fire] SNIPER RELEASE SHOT -> StartFire(0)");
+    }
+}
+
+
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
     if (__atomic_load_n(&g_rot_ready, __ATOMIC_ACQUIRE) != 1) return;
@@ -1887,6 +1926,16 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
 
     int is_sniper_ads = (ads_active && __atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED)) ? 1 : 0;
     __atomic_store_n(&g_is_sniper_zoom, is_sniper_ads, __ATOMIC_RELAXED);
+
+    static int s_was_sniper_ads = 0;
+    if (is_sniper_ads && !g_bl2_manual_zl) {
+        s_was_sniper_ads = 1;
+    } else if (s_was_sniper_ads) {
+        s_was_sniper_ads = 0;
+        if (__atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED) && !g_bl2_manual_zl) {
+            __atomic_store_n(&g_sniper_fire_pending, 1, __ATOMIC_RELEASE);
+        }
+    }
 
     dm_touch_look_add(0.0f, 0.0f, -12345.0f);
     double raw_dx = g_bl2_drain_x;
@@ -1980,6 +2029,7 @@ static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     __atomic_fetch_add(&g_pe_hits, 1, __ATOMIC_RELAXED);
     cheat_drain();
     cheat_ai_tick();
+    bl2_sniper_fire_game_thread();
     if (g_pc_cls && obj && *(uint64_t *)((uintptr_t)obj + 0x50) == g_pc_cls) {
         uintptr_t pc = (uintptr_t)obj;
         if (pc >= 0x1000000000ull && pc < 0x8000000000ull && *(uint64_t *)(pc + 0x40) != 0 && g_pc_inst != pc) {
