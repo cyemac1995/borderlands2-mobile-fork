@@ -1744,52 +1744,43 @@ static int bl2_obj_raw_idx(uint64_t obj, int32_t *out_idx) {
 }
 
 static int g_cam_fov_off = -1;
-static int g_fov_on_pc = 0;
 static float g_base_fov = 85.0f;
+static float g_weap_zoom_fov = 0.0f;
 
-static float bl2_read_live_fov(uintptr_t pc, float base_fov) {
-    uint64_t cam = (g_cam_off >= 0) ? rd64(pc + g_cam_off) : 0;
-    int cam_ok = (cam >= 0x1000000000ull && cam < 0x8000000000ull);
+static float bl2_read_live_fov(uintptr_t pc, float base_fov, int ads_active) {
+    if (!ads_active) return base_fov;
 
-    if (g_cam_fov_off >= 0) {
-        uint64_t target = g_fov_on_pc ? pc : (cam_ok ? cam : 0);
-        if (target) {
-            uint32_t bits = (uint32_t)rd32(target + g_cam_fov_off);
-            float v = 0.0f;
-            memcpy(&v, &bits, sizeof(v));
-            if (v >= 4.0f && v <= 130.0f && v == v) return v;
-        }
-    } else {
-        /* Scan PlayerCamera first, then PlayerController, whenever FOV drops below hip-fire base_fov */
-        if (cam_ok) {
-            for (int off = 0x100; off <= 0x1000; off += 4) {
-                uint32_t bits = (uint32_t)rd32(cam + off);
+    /* 1. Try PlayerCamera if valid */
+    if (g_cam_off >= 0) {
+        uint64_t cam = rd64(pc + g_cam_off);
+        if (cam >= 0x1000000000ull && cam < 0x8000000000ull) {
+            if (g_cam_fov_off >= 0) {
+                uint32_t bits = (uint32_t)rd32(cam + g_cam_fov_off);
                 float v = 0.0f;
                 memcpy(&v, &bits, sizeof(v));
-                if (v >= 5.0f && v < base_fov - 4.0f && v == v) {
-                    g_cam_fov_off = off;
-                    g_fov_on_pc = 0;
-                    cheat_log("[bl2-fov] LOCKED cam+0x%x (zoomed=%.2f base=%.1f)", off, v, base_fov);
-                    return v;
+                if (v >= 4.0f && v < base_fov - 1.0f && v == v) return v;
+            } else {
+                for (int off = 0x100; off <= 0x1000; off += 4) {
+                    uint32_t bits = (uint32_t)rd32(cam + off);
+                    float v = 0.0f;
+                    memcpy(&v, &bits, sizeof(v));
+                    if (v >= 5.0f && v < base_fov - 4.0f && v == v) {
+                        g_cam_fov_off = off;
+                        cheat_log("[bl2-fov] LOCKED cam+0x%x (zoomed=%.2f base=%.1f)", off, v, base_fov);
+                        return v;
+                    }
                 }
             }
         }
-        for (int off = 0x100; off <= 0x1000; off += 4) {
-            if (off == g_pc_fov_off) continue;
-            uint32_t bits = (uint32_t)rd32(pc + off);
-            float v = 0.0f;
-            memcpy(&v, &bits, sizeof(v));
-            if (v >= 5.0f && v < base_fov - 4.0f && v == v) {
-                g_cam_fov_off = off;
-                g_fov_on_pc = 1;
-                cheat_log("[bl2-fov] LOCKED pc+0x%x (zoomed=%.2f base=%.1f cam=0x%llx)",
-                          off, v, base_fov, (unsigned long long)cam);
-                return v;
-            }
-        }
+    }
+
+    /* 2. Fallback if cam == 0: use the equipped weapon's real ZoomedFOV */
+    if (g_weap_zoom_fov >= 4.0f && g_weap_zoom_fov < base_fov - 1.0f) {
+        return g_weap_zoom_fov;
     }
     return base_fov;
 }
+
 static void bl2_poll_equipped_weapon(uintptr_t pc) {
     static uint64_t s_last_weap = 0;
     if (g_pawn_off < 0 || g_weap_off < 0) return;
@@ -1799,6 +1790,7 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     if (weap < 0x1000000000ull || weap >= 0x8000000000ull) {
         if (s_last_weap != 0) {
             s_last_weap = 0;
+            g_weap_zoom_fov = 0.0f;
             __atomic_store_n(&g_sniper_equipped, 0, __ATOMIC_RELAXED);
         }
         return;
@@ -1809,10 +1801,29 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     uint64_t type_obj = rd64(weap + 0x2b8);
     int32_t t_idx = (type_obj >= 0x1000000000ull && type_obj < 0x8000000000ull) ? rd32(type_obj + 0x48) : -1;
     int is_sniper = (t_idx == 1) ? 1 : 0;
-
     __atomic_store_n(&g_sniper_equipped, is_sniper, __ATOMIC_RELAXED);
-    cheat_log("[bl2-weap] EQUIPPED weap=0x%llx type=%d -> sniper=%d",
-              (unsigned long long)weap, t_idx, is_sniper);
+
+    /* Read ZoomedFOV property offset on WillowWeapon once, or read default per weapon type */
+    static int s_zfov_off = -2;
+    if (s_zfov_off == -2) {
+        uint64_t wcls = rd64(weap + 0x50);
+        s_zfov_off = wcls ? prop_off(wcls, "ZoomedFOV", NULL) : -1;
+        if (s_zfov_off >= 0) cheat_log("[bl2-weap] LOCKED ZoomedFOV @+0x%x", s_zfov_off);
+    }
+
+    float zfov = 0.0f;
+    if (s_zfov_off >= 0) {
+        uint32_t bits = (uint32_t)rd32(weap + s_zfov_off);
+        memcpy(&zfov, &bits, sizeof(zfov));
+    }
+    if (zfov < 4.0f || zfov > 75.0f || zfov != zfov) {
+        /* Fallback by weapon type if ZoomedFOV is on a sub-object */
+        zfov = is_sniper ? 15.0f : (t_idx == 46 ? 45.0f : 50.0f);
+    }
+    g_weap_zoom_fov = zfov;
+
+    cheat_log("[bl2-weap] EQUIPPED weap=0x%llx type=%d sniper=%d zoom_fov=%.1f",
+              (unsigned long long)weap, t_idx, is_sniper, zfov);
 }
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
@@ -1828,7 +1839,6 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
         g_mirrors_done  = 0;
         g_cam_fov_off   = -1;
-        g_fov_on_pc     = 0;
         cheat_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
         __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
@@ -1843,21 +1853,19 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         memcpy(&pf, &bits, sizeof(pf));
         if (pf >= 60.0f && pf <= 120.0f && pf == pf) g_base_fov = pf;
     }
-    float live_fov = bl2_read_live_fov(pc, g_base_fov);
-    if (!ads_active && live_fov >= 60.0f && live_fov <= 120.0f) {
-        g_base_fov = live_fov;
-    }
 
-    int is_zoomed = (ads_active || live_fov < g_base_fov - 3.0f) ? 1 : 0;
-    int is_sniper_ads = (is_zoomed && __atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED)) ? 1 : 0;
+    float live_fov = bl2_read_live_fov(pc, g_base_fov, ads_active);
+
+    int is_sniper_ads = (ads_active && __atomic_load_n(&g_sniper_equipped, __ATOMIC_RELAXED)) ? 1 : 0;
     __atomic_store_n(&g_is_sniper_zoom, is_sniper_ads, __ATOMIC_RELAXED);
 
     dm_touch_look_add(0.0f, 0.0f, -12345.0f);
     double raw_dx = g_bl2_drain_x;
     double raw_dy = g_bl2_drain_y;
 
+    /* Hip-fire is strictly 1.0x; ADS scales per weapon's scope FOV */
     double fov_mult = 1.0;
-    if (is_zoomed) {
+    if (ads_active) {
         const char *ae = getenv("DM_ADS_SENS");
         if (ae && *ae && atof(ae) > 0.05) {
             fov_mult = atof(ae);
@@ -1868,18 +1876,20 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
             if (fov_mult < 0.08) fov_mult = 0.08;
             if (fov_mult > 1.00) fov_mult = 1.00;
         } else {
-            fov_mult = 0.55;
+            fov_mult = is_sniper_ads ? 0.22 : 0.45;
         }
     }
 
+    static int s_last_ads = -1;
     static float s_last_logged_fov = 0.0f;
-    if (__builtin_fabsf(live_fov - s_last_logged_fov) > 2.0f) {
+    if (ads_active != s_last_ads || (ads_active && __builtin_fabsf(live_fov - s_last_logged_fov) > 2.0f)) {
+        s_last_ads = ads_active;
         s_last_logged_fov = live_fov;
-        cheat_log("[bl2-fov] ads=%d zl=%d base=%.1f live=%.2f mult=%.3f",
-                  (int)g_bl2_ads_held, (int)g_bl2_manual_zl, g_base_fov, live_fov, fov_mult);
+        cheat_log("[bl2-fov] ads=%d zl=%d sniper=%d base=%.1f live=%.2f mult=%.3f",
+                  (int)g_bl2_ads_held, (int)g_bl2_manual_zl, is_sniper_ads, g_base_fov, live_fov, fov_mult);
     }
 
-    double eff_smooth = !is_zoomed ? 0.25 : (fov_mult <= 0.32 ? 0.60 : 0.45);
+    double eff_smooth = !ads_active ? 0.25 : (fov_mult <= 0.32 ? 0.60 : 0.45);
     g_smooth_dx = g_smooth_dx * eff_smooth + raw_dx * (1.0 - eff_smooth);
     g_smooth_dy = g_smooth_dy * eff_smooth + raw_dy * (1.0 - eff_smooth);
 
@@ -1934,8 +1944,6 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         *(volatile int32_t *)(uintptr_t)(g_pc_inst + g_yaw_offs[k]) = yaw;
     }
 }
-
-
 
 static void pe_hook(void *obj, void *fn, void *parms, void *res) {
     __atomic_fetch_add(&g_pe_hits, 1, __ATOMIC_RELAXED);
