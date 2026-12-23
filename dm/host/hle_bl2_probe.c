@@ -1817,8 +1817,8 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     /* 1. Release-to-fire ONLY for Sniper Rifles (t_idx == 1) */
     uint64_t type_obj = rd64(weap + 0x2b8);
     int32_t t_idx = (type_obj >= 0x1000000000ull && type_obj < 0x8000000000ull) ? rd32(type_obj + 0x48) : -1;
-    int is_sniper = (t_idx == 1) ? 1 : 0;
-    __atomic_store_n(&g_sniper_equipped, is_sniper, __ATOMIC_RELAXED);
+     int is_sniper = (t_idx == 1) ? 1 : 0;
+ __atomic_store_n(&g_sniper_equipped, 0, __ATOMIC_RELAXED);
 
     /* 2. Read real ZoomedFOV from WillowWeapon OR SightPartDefinition (+0x488) */
     static int s_w_zfov_off = -2;
