@@ -1826,6 +1826,7 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
 
     cheat_log("[bl2-weap] EQUIPPED weap=0x%llx type=%d rel_fire=%d zoom_fov=%.1f",
               (unsigned long long)weap, t_idx, release_fire, zfov);
+}
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
