@@ -1175,11 +1175,12 @@ JNIEXPORT jboolean JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeLookDelta(JNI
     (void)env; (void)cls;
     return (dm_touch_look_add && dm_touch_look_add(dx_dp, dy_dp, k)) ? JNI_TRUE : JNI_FALSE;
 }
-extern int dm_bl2_is_sniper_zoom(void) __attribute__((weak));
+extern int dm_bl2_is_sniper_zoom(void);
 JNIEXPORT jboolean JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeIsSniperZoom(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
-    return (dm_bl2_is_sniper_zoom && dm_bl2_is_sniper_zoom()) ? JNI_TRUE : JNI_FALSE;
+    return dm_bl2_is_sniper_zoom() ? JNI_TRUE : JNI_FALSE;
 }
+
 JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeQuit(JNIEnv *env, jclass cls) { (void)env; (void)cls; LOG("[java] the app ends (pause menu)"); dm_hold_quit(); }
 // [cpu-place] Gear "CPU cores" (0 auto, 1 big cores, 2 all cores), live; the next start reads DM_CPU_CORES (DmActivity.applyDoomSettings).
 JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeCpuCores(JNIEnv *env, jclass cls, jint mode) { (void)env; (void)cls; dm_cpu_place_set_mode(mode); }
