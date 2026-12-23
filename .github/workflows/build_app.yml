@@ -16,6 +16,29 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Generate full codebase bundle (all_code.txt)
+        run: |
+          find . -type f \
+            -not -path '*/.git/*' \
+            -not -path '*/build/*' \
+            -not -path '*/.gradle/*' \
+            -not -path './third_party/*' \
+            \( -name "*.c" -o -name "*.cc" -o -name "*.cpp" -o -name "*.h" -o -name "*.hpp" \
+               -o -name "*.java" -o -name "*.kt" -o -name "*.xml" -o -name "*.gradle" \
+               -o -name "*.kts" -o -name "*.yml" -o -name "*.yaml" -o -name "CMakeLists.txt" \
+               -o -name "*.sh" -o -name "*.py" \) | sort | while read f; do
+            echo "===== FILE: $f ====="
+            cat "$f"
+            echo ""
+          done > all_code.txt
+          ls -lh all_code.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: all-code-txt
+          path: all_code.txt
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
