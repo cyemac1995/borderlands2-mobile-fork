@@ -678,29 +678,46 @@ private final Runnable fpsTick = new Runnable() {
 		
         long nowMs = SystemClock.uptimeMillis();
         boolean zrHeld = want.contains(KeyEvent.KEYCODE_CTRL_LEFT);
-        if (want.contains(KeyEvent.KEYCODE_SHIFT_LEFT)) {
+        boolean manualZlHeld = want.contains(KeyEvent.KEYCODE_SHIFT_LEFT);
+        if (manualZlHeld) {
             if (zlDownAt == 0) zlDownAt = nowMs;
         } else {
             zlDownAt = 0;
         }
         boolean sniperNow = false;
-        if (zrHeld) {
+        if (zrHeld && zrDownAt == 0) {
             try { sniperNow = DmActivity.nativeIsSniperZoom(); } catch (Throwable ignored) {}
         }
-        if (autoAdsFire && !sniperNow) {
+        if (autoAdsFire || sniperNow || sniperWasZoomed || nowMs < sniperReleaseUntil) {
             if (zrHeld) {
-                if (zrDownAt == 0) zrDownAt = nowMs;
+                if (zrDownAt == 0) {
+                    zrDownAt = nowMs;
+                    sniperWasZoomed = (sniperNow && !manualZlHeld);
+                }
                 want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
-                if (zlDownAt == 0 && nowMs - zrDownAt < 140) {
+                if (sniperWasZoomed) {
+                    want.remove(KeyEvent.KEYCODE_CTRL_LEFT);
+                } else if (autoAdsFire && !manualZlHeld && nowMs - zrDownAt < 140) {
                     want.remove(KeyEvent.KEYCODE_CTRL_LEFT);
                     postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 145);
                 }
             } else {
+                if (zrDownAt != 0 && sniperWasZoomed) {
+                    sniperReleaseUntil = nowMs + 160;
+                    postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 165);
+                    postDelayed(() -> { synchronized (lock) { sendKeys(); } }, 230);
+                }
                 zrDownAt = 0;
+                sniperWasZoomed = false;
             }
-        } else if (!zrHeld) {
-            zrDownAt = 0;
+            if (nowMs < sniperReleaseUntil) {
+                want.add(KeyEvent.KEYCODE_CTRL_LEFT);
+                want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
+            } else if (nowMs < sniperReleaseUntil + 60) {
+                want.add(KeyEvent.KEYCODE_SHIFT_LEFT);
+            }
         }
+
 
               if (SystemClock.uptimeMillis() < sprintPulseUntil) want.add(KeyEvent.KEYCODE_BUTTON_THUMBL);
    // [BL2] L3 锁定 = 一直按住
