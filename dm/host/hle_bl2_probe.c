@@ -1758,6 +1758,37 @@ static int bl2_obj_name(uint64_t obj, char *out, size_t out_sz) {
     return names_get((uint64_t)(idx - g_cheat_off), out, out_sz);
 }
 
+static void bl2_check_weap_part(const char *nm, int off, int sub_off,
+                                int *is_sniper, int *sight_tier,
+                                char *wtype_nm, size_t wtype_sz,
+                                char *sight_nm, size_t sight_sz) {
+    if (bl2_name_has_ci(nm, "Sniper") || strncasecmp(nm, "SR_", 3) == 0 || bl2_name_has_ci(nm, "_SR_")) {
+        *is_sniper = 1;
+        snprintf(wtype_nm, wtype_sz, "%s(@+0x%x/%x)", nm, off, sub_off);
+    } else if (!*is_sniper &&
+               (bl2_name_has_ci(nm, "AssaultRifle") || bl2_name_has_ci(nm, "SMG") ||
+                bl2_name_has_ci(nm, "Pistol") || bl2_name_has_ci(nm, "Shotgun") ||
+                bl2_name_has_ci(nm, "Launcher") || bl2_name_has_ci(nm, "WeaponType") ||
+                strncasecmp(nm, "AR_", 3) == 0 || strncasecmp(nm, "SG_", 3) == 0 ||
+                strncasecmp(nm, "RL_", 3) == 0 || strncasecmp(nm, "PS_", 3) == 0)) {
+        snprintf(wtype_nm, wtype_sz, "%s(@+0x%x/%x)", nm, off, sub_off);
+    }
+
+    if (bl2_name_has_ci(nm, "Sight_") || bl2_name_has_ci(nm, "Scope") || bl2_name_has_ci(nm, "Optic")) {
+        snprintf(sight_nm, sight_sz, "%s(@+0x%x/%x)", nm, off, sub_off);
+        if (bl2_name_has_ci(nm, "None") || bl2_name_has_ci(nm, "Iron")) {
+            *sight_tier = 0;
+        } else if (bl2_name_has_ci(nm, "Jakobs") || bl2_name_has_ci(nm, "Hyperion") ||
+                   bl2_name_has_ci(nm, "Maliwan") || bl2_name_has_ci(nm, "Vladof") ||
+                   bl2_name_has_ci(nm, "Torgue") || bl2_name_has_ci(nm, "Zoom") ||
+                   bl2_name_has_ci(nm, "Scope")) {
+            *sight_tier = 2;
+        } else {
+            *sight_tier = 1;
+        }
+    }
+}
+
 static void bl2_poll_equipped_weapon(uintptr_t pc) {
     static uint64_t s_last_weap = 0;
     if (g_pawn_off < 0 || g_weap_off < 0 || g_names_n < 256) return;
@@ -1777,7 +1808,6 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
 
     char self_nm[80] = "uncalibrated";
     if (!bl2_obj_name(weap, self_nm, sizeof self_nm)) {
-        /* Dump raw header words + any valid FName hits in 0x00..0x78 so we see the exact layout */
         char hdr[360] = "";
         size_t hlen = 0;
         for (int off = 0x00; off <= 0x78; off += 4) {
@@ -1830,6 +1860,7 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     cheat_log("[bl2-weap] EQUIPPED (%s) type=%s sight=%s -> sniper=%d tier=%d | objs=[%s]",
               self_nm, wtype_nm, sight_nm, is_sniper, sight_tier, dump);
 }
+
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
