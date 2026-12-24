@@ -15,12 +15,12 @@
     <string name="d3_mode">Game Resolution (Switch Mode)</string>
     <string name="d3_mode_docked">Docked Mode: %1$s</string>
     <string name="d3_mode_handheld">Handheld Mode: %1$s (Lower GPU load)</string>
-    <string name="dos2_mode_note">Docked and Handheld are the two Switch modes. The window here sets the UI rendering size; Docked mode uses your screen\'s native resolution. The 3D world has its own resolution setting below.</string>
+    <string name="d3_mode_note">The game selects its own rendering resolution based on the Switch mode; display hardware scales the image to fit the screen.</string>
     <string name="d3_aspect">Aspect Ratio</string>
     <string name="d3_aspect_bars">16:9 with black sidebars</string>
     <string name="d3_aspect_stretch">Stretch to fill screen</string>
     <string name="d3_aspect_wide">Widescreen: Wider side field of view (next launch)</string>
-    <string name="d3_aspect_wide_note">Widescreen renders the game to match your screen\'s shape (e.g., Docked 2000x900, Handheld 1600x720): see more of the world on the sides, with the HUD aligned to the screen edges. Requires restarting the game; until then, the image remains 16:9 with black bars.</string>
+    <string name="d3_aspect_wide_note">Widescreen renders the game to match your screen\'s shape (e.g., Docked 2000×900, Handheld 1600×720): see more of the world on the sides, with the HUD aligned to the screen edges. Requires restarting the game; until then, the image remains 16:9 with black bars.</string>
     <string name="d3_stretch_loading">Widescreen: Stretch loading screens to fill screen</string>
     <string name="tl2_pointer">Tap Menu Items (Experimental)</string>
     <string name="d3_sharpen">Sharpening (FSR RCAS)</string>
@@ -187,7 +187,7 @@
     <string name="dos2_group_controls">Controls</string>
     <string name="dos2_group_other">Other</string>
     <string name="dos2_mode">Switch Mode (Game Window; UI is drawn at this size)</string>
-    <string name="dos2_mode_note">Docked and Handheld are the two Switch modes. The window here sets the UI rendering size; Docked mode uses your screen's native resolution. The 3D world has its own resolution setting below.</string>
+    <string name="dos2_mode_note">Docked and Handheld are the two Switch modes. The window here sets the UI rendering size; Docked mode uses your screen\'s native resolution. The 3D world has its own resolution setting below.</string>
     <string name="dos2_res3d_for_docked">3D Resolution in Docked Mode</string>
     <string name="dos2_res3d_for_handheld">3D Resolution in Handheld Mode</string>
     <string name="dos2_res3d_drs">Dynamic (DRS): Game adjusts automatically to maintain frame rate</string>
