@@ -20,7 +20,7 @@
     <string name="d3_aspect_bars">16:9 with black sidebars</string>
     <string name="d3_aspect_stretch">Stretch to fill screen</string>
     <string name="d3_aspect_wide">Widescreen: Wider side field of view (next launch)</string>
-    <string name="d3_aspect_wide_note">Widescreen renders the game to match your screen's shape (e.g., Docked 2000×900, Handheld 1600×720): see more of the world on the sides, with the HUD aligned to the screen edges. Requires restarting the game; until then, the image remains 16:9 with black bars.</string>
+    <string name="d3_aspect_wide_note">Widescreen renders the game to match your screen\'s shape (e.g., Docked 2000x900, Handheld 1600x720): see more of the world on the sides, with the HUD aligned to the screen edges. Requires restarting the game; until then, the image remains 16:9 with black bars.</string>
     <string name="d3_stretch_loading">Widescreen: Stretch loading screens to fill screen</string>
     <string name="tl2_pointer">Tap Menu Items (Experimental)</string>
     <string name="d3_sharpen">Sharpening (FSR RCAS)</string>
