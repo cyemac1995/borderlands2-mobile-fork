@@ -1,22 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 触屏布局（Tl2Touch.java）与设置里的布局说明；本端口只有中文，其他语言目录不再提供同名文件 -->
+<!-- Touch screen layout (Tl2Touch.java) and layout descriptions in Settings; this port only includes English, and other language folders do not provide a file with the same name -->
 <resources>
-    <string name="tl2_layout_touch">触屏：双摇杆 + 技能扇形（D2R Mobile 风格）</string>
-    <string name="tl2_layout_side">触屏：两侧快捷按钮</string>
-    <string name="tl2_layout_note">两种触屏布局：移动摇杆出现在左下角拇指下，瞄准摇杆（右摇杆）出现在右下角任意空处。扇形：A 主键，B X Y R 环绕，ZR 在上方，II = 第二技能组（使用技能时按住修饰键）；底行为十字键和 +，顶部为 ZL L L3、− R3。侧栏布局：每个 Switch 按键单独一格：右边缘 A B X Y R ZR 及各自的修饰键，左边缘 L ZL 和十字键，顶部 L3 − + R3。菜单用按键操作（游戏本身没有触屏）。</string>
-    <string name="dos2_layout_switch">Switch 手柄（Joy-Con，默认）</string>
-    <string name="dos2_layout_note">Switch 手柄：与 Switch 上相同的游戏原生操作：左摇杆（出现在左侧拇指下）与下方的十字键，右侧 A B X Y 和右摇杆，顶部两角 L ZL / R ZR，顶部 − ⚙ +。它的编辑器（设置 → 编辑布局）：拖动控件，第二根手指缩放，组合 / 分离（十字键和 ABXY 菱形作为一个或四个按钮），隐藏会把控件从游戏中移除，保存保留修改。两种触屏布局沿用 Torchlight II 的（D2R Mobile 风格）。</string>
-    <string name="tl2_touch">触屏布局</string>
-    <string name="tl2_iso">斜向修正：%1$d%%</string>
-    <string name="tl2_iso_note">让英雄朝手指所指方向行走（和瞄准）。把摇杆推向 45 度：如果英雄走得比手指更平，就调高它。</string>
-    <string name="tl2_mod">第二技能组修饰键（II / 内侧栏）</string>
-    <string name="tl2_mod_note">游戏为第二组技能按住的按钮；它会在技能键之前稍早按下。</string>
-    <string name="tl2_extras">附加项（默认关闭）</string>
-    <string name="tl2_tap">点按世界（摇杆以外）</string>
-    <string name="tl2_tap_a">A（攻击 / 拾取 / 对话）</string>
-    <string name="tl2_tap_face">转向该点，然后 A</string>
-    <string name="tl2_hold_walk">按住世界 = 朝手指行走</string>
-    <string name="tl2_aim">拖动扇形技能时用哪个摇杆瞄准</string>
-    <string name="tl2_aim_right">右摇杆</string>
-    <string name="tl2_aim_left">左摇杆</string>
+    <string name="tl2_layout_touch">Touch Screen: Dual Sticks + Skill Fan (D2R Mobile Style)</string>
+    <string name="tl2_layout_side">Touch Screen: Side Quick Buttons</string>
+    <string name="tl2_layout_note">Two touch layouts: The movement stick appears under your thumb in the bottom-left, and the aim stick (right stick) appears anywhere empty in the bottom-right. Fan layout: A is the primary button, surrounded by B, X, Y, and R, with ZR above, and II = second skill bar (holds the modifier key when using a skill); the bottom row has the D-pad and +, and the top has ZL, L, L3, −, R3. Side bar layout: Each Switch button has its own slot: right edge has A, B, X, Y, R, ZR and their respective modifier keys; left edge has L, ZL, and D-pad; top has L3, −, +, R3. Menus are operated with buttons (the game itself has no native touch support).</string>
+    <string name="dos2_layout_switch">Switch Controller (Joy-Con, Default)</string>
+    <string name="dos2_layout_note">Switch Controller: Native game controls identical to the Switch: left stick (appears under your left thumb) with the D-pad below it, A B X Y and right stick on the right, L ZL / R ZR at the top corners, and − ⚙ + at the top. Its editor (Settings → Edit Layout): drag controls to move, use a second finger to resize, Combine / Split (treat the D-pad and ABXY diamond as one button or four separate buttons), Hide removes the control from the game, and Save keeps your changes. The two touch layouts follow Torchlight II's setup (D2R Mobile style).</string>
+    <string name="tl2_touch">Touch Layout</string>
+    <string name="tl2_iso">Diagonal Correction: %1$d%%</string>
+    <string name="tl2_iso_note">Makes the hero walk (and aim) in the exact direction your finger points. Push the stick to 45 degrees: if the hero walks flatter than your finger angle, increase this value.</string>
+    <string name="tl2_mod">Second Skill Bar Modifier Key (II / Inner Bar)</string>
+    <string name="tl2_mod_note">The button the game holds down for the second set of skills; it is pressed slightly before the skill button.</string>
+    <string name="tl2_extras">Extras (Off by Default)</string>
+    <string name="tl2_tap">Tap World (Outside Sticks)</string>
+    <string name="tl2_tap_a">A (Attack / Pick Up / Talk)</string>
+    <string name="tl2_tap_face">Face That Spot, Then A</string>
+    <string name="tl2_hold_walk">Hold World = Walk Toward Finger</string>
+    <string name="tl2_aim">Which Stick to Aim With When Dragging Fan Skills</string>
+    <string name="tl2_aim_right">Right Stick</string>
+    <string name="tl2_aim_left">Left Stick</string>
 </resources>
