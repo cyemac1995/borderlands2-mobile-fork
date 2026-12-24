@@ -2,8 +2,8 @@
 <!-- [D3] Start screens naming the game's own data folder Download/DivinityOriginalSin2Mobile (from the DOOM 2016 port, d89997e: its 13
      languages, "DOOM Mobile" replaced); the shared dmAndroid* texts name d2r's Download/S2X/D2R Mobile. -->
 <resources>
-    <string name="d3_start_permission">请允许文件访问，游戏才能读取 Download/DivinityOriginalSin2Mobile 里的文件。点这里，允许访问后返回。</string>
-    <string name="d3_start_missing_data">在 Download/DivinityOriginalSin2Mobile 里没有找到游戏文件。请在电脑上用你自己的游戏文件运行 setup，再把它生成的「DivinityOriginalSin2Mobile」文件夹拷到手机的 Download 文件夹。</string>
-    <string name="d3_start_missing_modules">缺少打过补丁的游戏模块（Download/DivinityOriginalSin2Mobile/dm/out）。请在电脑上重新运行 setup，再把整个「DivinityOriginalSin2Mobile」文件夹重新拷到手机的 Download 文件夹。</string>
-    <string name="d3_start_missing_shaders">缺少着色器（Download/DivinityOriginalSin2Mobile/dm/shaders）。请在电脑上重新运行 setup，再把整个「DivinityOriginalSin2Mobile」文件夹重新拷到手机的 Download 文件夹。</string>
+    <string name="d3_start_permission">Allow access to files so the game can read its files in Download/Borderlands2Mobile. Tap here, allow access, then return.</string>
+    <string name="d3_start_missing_data">Game files were not found in Download/Borderlands2Mobile. (If you already have romfs folder, download the dm folder provided by the developer, then copy it to "Download\Borderlands2Mobile\". Without dm folder that contains "out" and "shaders" folders, the application cannot detect the game files.)</string>
+    <string name="d3_start_missing_modules">The patched game modules are missing (Download/Borderlands2Mobile/dm/out).</string>
+    <string name="d3_start_missing_shaders">The shaders are missing (Download/Borderlands2Mobile/dm/shaders).</string>
 </resources>
