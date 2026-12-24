@@ -1890,7 +1890,6 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
         g_mirrors_done  = 0;
         cheat_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
-        __atomic_store_n(&g_rescan, 1, __ATOMIC_RELEASE);
     }
 
     bl2_poll_equipped_weapon(pc);
@@ -2049,25 +2048,38 @@ static int cheat_scan(void) {
     snprintf(p, sizeof p, "%s/cheat.scan", g_dir);
     FILE *o = fopen(p, "w");
     if (!o) return 0;
-            uint64_t prev_at = g_names_at, prev_n = g_names_n;
-    g_names_at = g_names_n = 0;
-    cheat_log("扫描名字表…");
+    uint64_t prev_at = g_names_at, prev_n = g_names_n;
+    if (prev_at && prev_n >= 256 && cheat_names_ok()) {
+        /* GNames is still valid — just extend it for newly loaded map names without wiping! */
+        g_names_n = names_extend(g_names_at, g_names_n);
+    } else {
+        g_names_at = g_names_n = 0;
+        cheat_log("扫描名字表…");
 
-    uint64_t gn_sym = sym_exact("GNames");
-    if (!gn_sym) gn_sym = sym_at("GNames", NULL, 0);
-    if (gn_sym) {
-        uint64_t gn_data = rd64(gn_sym);
-        int32_t gn_num = rd32(gn_sym + 8);
-        if (gn_data && gn_num >= 256 && gn_num < 2000000 && plausible_ptr(gn_data)) {
-            g_names_at = gn_data;
-            g_names_n = (uint64_t)gn_num;
+        uint64_t gn_sym = sym_exact("GNames");
+        if (!gn_sym) gn_sym = sym_at("GNames", NULL, 0);
+        if (gn_sym) {
+            uint64_t gn_data = rd64(gn_sym);
+            int32_t gn_num = rd32(gn_sym + 8);
+            if (gn_data && gn_num >= 256 && gn_num < 2000000 && plausible_ptr(gn_data)) {
+                g_names_at = gn_data;
+                g_names_n = (uint64_t)gn_num;
+            }
         }
-    }
 
-    if (g_names_n < 256) {
-        find_array(o);
+        if (g_names_n < 256) {
+            find_array(o);
+        }
+        if (g_names_n < 256) {
+            fclose(o);
+            cheat_log("找不到名字表（%llu 项）", (unsigned long long)g_names_n);
+            g_names_at = prev_at; g_names_n = prev_n;
+            return 0;
+        }
+        g_names_n = names_extend(g_names_at, g_names_n);
     }
     fclose(o);
+
 
         if (g_names_n < 256) {
         cheat_log("找不到名字表（%llu 项）", (unsigned long long)g_names_n);
