@@ -15,7 +15,7 @@
     <string name="d3_mode">Game Resolution (Switch Mode)</string>
     <string name="d3_mode_docked">Docked Mode: %1$s</string>
     <string name="d3_mode_handheld">Handheld Mode: %1$s (Lower GPU load)</string>
-    <string name="d3_mode_note">The game selects its own rendering resolution based on the Switch mode; display hardware scales the image to fit the screen.</string>
+    <string name="dos2_mode_note">Docked and Handheld are the two Switch modes. The window here sets the UI rendering size; Docked mode uses your screen\'s native resolution. The 3D world has its own resolution setting below.</string>
     <string name="d3_aspect">Aspect Ratio</string>
     <string name="d3_aspect_bars">16:9 with black sidebars</string>
     <string name="d3_aspect_stretch">Stretch to fill screen</string>
