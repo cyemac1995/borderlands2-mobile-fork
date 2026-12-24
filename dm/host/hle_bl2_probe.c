@@ -512,12 +512,18 @@ static void find_array(FILE *o) {
  memcpy(&pv, g_pbuf + i - 8, 8);
  if (plausible_ptr(pv)) continue;
  }
-   // 只从串首开始数                
-uint64_t cnt = 1, q = lo + off + i + 8, w;
+   // 只从串首开始数（允许中间有少量空洞 NULL 槽位）
+uint64_t cnt = 1, null_gaps = 0, q = lo + off + i + 8, w;
 while (cnt < 800000 && q + 8 <= hi) {
     if (q + 8 <= lo + off + n) memcpy(&w, g_pbuf + (size_t)(q - (lo + off)), 8);
     else if (!safe_read(q, &w, 8)) break;
-    if (!plausible_ptr(w)) break;
+    if (w == 0) {
+        if (++null_gaps > 8) break;
+    } else if (!plausible_ptr(w)) {
+        break;
+    } else {
+        null_gaps = 0;
+    }
     cnt++;
     q += 8;
 }
