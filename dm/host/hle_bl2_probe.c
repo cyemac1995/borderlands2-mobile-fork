@@ -512,22 +512,15 @@ static void find_array(FILE *o) {
  memcpy(&pv, g_pbuf + i - 8, 8);
  if (plausible_ptr(pv)) continue;
  }
-   // 只从串首开始数（允许中间有少量空洞 NULL 槽位）
-uint64_t cnt = 1, null_gaps = 0, q = lo + off + i + 8, w;
+   // 只从串首开始数                
+uint64_t cnt = 1, q = lo + off + i + 8, w;
 while (cnt < 800000 && q + 8 <= hi) {
     if (q + 8 <= lo + off + n) memcpy(&w, g_pbuf + (size_t)(q - (lo + off)), 8);
     else if (!safe_read(q, &w, 8)) break;
-    if (w == 0) {
-        if (++null_gaps > 8) break;
-    } else if (!plausible_ptr(w)) {
-        break;
-    } else {
-        null_gaps = 0;
-    }
+    if (!plausible_ptr(w)) break;
     cnt++;
     q += 8;
 }
-
                     if (cnt >= 256) {
                     uint64_t okc = 0, tot = 0, q2 = lo + off + i, w2;
                     for (uint64_t k = 0; k < cnt && k < 2048 && tot < 64; k++, q2 += 8) {
@@ -2047,6 +2040,8 @@ static int cheat_install_pe(void) {
     LOG("BL2 cheat: ProcessEvent hook in (main+%#llx)", (unsigned long long)(a - (uint64_t)m->base));
     return 1;
 }
+static uint64_t g_gnames_sym = 0;
+
 static int cheat_scan(void) {
     char p[1200];
     g_mbase = (uint64_t)g_mod[0].base; g_mend = g_mbase + g_mod[0].size;
@@ -2054,11 +2049,29 @@ static int cheat_scan(void) {
     snprintf(p, sizeof p, "%s/cheat.scan", g_dir);
     FILE *o = fopen(p, "w");
     if (!o) return 0;
+
     uint64_t prev_at = g_names_at, prev_n = g_names_n;
-    if (prev_at && prev_n >= 256 && cheat_names_ok()) {
-        /* GNames is still valid — just extend it for newly loaded map names without wiping! */
+
+    /* 1. Fast path: read live GNames TArray directly from .bss global if already locked */
+    int found_fast = 0;
+    if (g_gnames_sym) {
+        uint64_t live_gn = rd64(g_gnames_sym);
+        int32_t live_num = rd32(g_gnames_sym + 8);
+        if (live_gn && live_num >= 50000 && live_num < 2000000 && plausible_ptr(live_gn)) {
+            g_names_at = live_gn;
+            g_names_n = names_extend(g_names_at, (uint64_t)live_num);
+            found_fast = 1;
+        }
+    }
+
+    /* 2. Keep existing valid GNames if it still decodes WillowCheatManager */
+    if (!found_fast && prev_at && prev_n >= 256 && cheat_names_ok()) {
         g_names_n = names_extend(g_names_at, g_names_n);
-    } else {
+        found_fast = 1;
+    }
+
+    /* 3. Initial boot scan */
+    if (!found_fast) {
         g_names_at = g_names_n = 0;
         cheat_log("扫描名字表…");
 
@@ -2086,19 +2099,29 @@ static int cheat_scan(void) {
     }
     fclose(o);
 
-
-        if (g_names_n < 256) {
-        cheat_log("找不到名字表（%llu 项）", (unsigned long long)g_names_n);
-        g_names_at = prev_at; g_names_n = prev_n;
-        return 0;
-    }
-    g_names_n = names_extend(g_names_at, g_names_n);
-
     uint64_t go = sym_at("GObjObjects", NULL, 0);
     if (!go) { cheat_log("找不到 GObjObjects"); return 0; }
     g_gobj_sym = go;
     g_gobj_data = rd64(go); g_gobj_num = rd32(go + 8);
     if (!g_gobj_data || g_gobj_num <= 0) { cheat_log("GObjObjects 为空"); return 0; }
+
+    /* Lock onto the global GNames TArray header in .bss right next to GObjObjects */
+    if (!g_gnames_sym && g_names_at && g_gobj_sym) {
+        uint64_t scan_lo = (g_gobj_sym > 0x2000) ? (g_gobj_sym - 0x2000) : g_mbase;
+        uint64_t scan_hi = g_gobj_sym + 0x2000;
+        for (uint64_t a = scan_lo; a < scan_hi; a += 8) {
+            if (rd64(a) == g_names_at) {
+                int32_t num = rd32(a + 8);
+                int32_t max = rd32(a + 12);
+                if (num >= 50000 && max >= num && max < 2000000) {
+                    g_gnames_sym = a;
+                    cheat_log("[bl2-cheat] LOCKED GNames global @0x%llx (num=%d max=%d)",
+                              (unsigned long long)g_gnames_sym, num, max);
+                    break;
+                }
+            }
+        }
+    }
     uint64_t cls = 0;
     for (int k = 0; k < 2 && !cls; k++) {   // 名字表槽位偏移随版本可能是 3000 或 0：用成员验证
         g_cheat_off = k ? 0 : 3000;
