@@ -2105,11 +2105,9 @@ static int cheat_scan(void) {
     g_gobj_data = rd64(go); g_gobj_num = rd32(go + 8);
     if (!g_gobj_data || g_gobj_num <= 0) { cheat_log("GObjObjects 为空"); return 0; }
 
-    /* Lock onto the global GNames TArray header in .bss right next to GObjObjects */
-    if (!g_gnames_sym && g_names_at && g_gobj_sym) {
-        uint64_t scan_lo = (g_gobj_sym > 0x2000) ? (g_gobj_sym - 0x2000) : g_mbase;
-        uint64_t scan_hi = g_gobj_sym + 0x2000;
-        for (uint64_t a = scan_lo; a < scan_hi; a += 8) {
+    /* Lock onto the global GNames TArray header anywhere in main module .bss */
+    if (!g_gnames_sym && g_names_at && g_mbase && g_mend > g_mbase) {
+        for (uint64_t a = g_mbase; a + 16 <= g_mend; a += 8) {
             if (rd64(a) == g_names_at) {
                 int32_t num = rd32(a + 8);
                 int32_t max = rd32(a + 12);
