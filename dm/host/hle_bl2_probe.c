@@ -1825,20 +1825,57 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     if (weap == s_last_weap) return;
     s_last_weap = weap;
 
+    /* 1. Resolve inherited ZoomedFOV / ZoomFOV on WillowWeapon (walks SuperField chain) */
+    static int s_w_zfov_off = -2;
+    uint64_t wcls = rd64(weap + 0x50);
+    if (s_w_zfov_off == -2 && wcls && g_gobj_data && g_gobj_num > 0) {
+        s_w_zfov_off = bl2_find_prop_inherited(wcls, "ZoomedFOV");
+        if (s_w_zfov_off < 0) s_w_zfov_off = bl2_find_prop_inherited(wcls, "ZoomFOV");
+        cheat_log("[bl2-weap] Prop WillowWeapon.ZoomedFOV offset = 0x%x", s_w_zfov_off);
+    }
+
+    float zfov = 0.0f;
+    if (s_w_zfov_off >= 0) {
+        /* FAttribute in BL2 stores float at +0x00 (BaseValue) and +0x04/+0x08 (CurrentValue) */
+        for (int sub = 0; sub <= 8; sub += 4) {
+            uint32_t bits = (uint32_t)rd32(weap + s_w_zfov_off + sub);
+            float f = 0.0f;
+            memcpy(&f, &bits, sizeof(f));
+            if (f >= 4.0f && f <= 80.0f && f == f) {
+                zfov = f;
+                break;
+            }
+        }
+    }
+
+    /* 2. Native BL2 BaseFOV / SightDivisor fallback if ZoomedFOV attribute wasn't populated yet */
     uint64_t type_obj = rd64(weap + 0x2b8);
     int32_t t_idx = (type_obj >= 0x1000000000ull && type_obj < 0x8000000000ull) ? rd32(type_obj + 0x48) : -1;
     uint64_t sight_obj = rd64(weap + 0x488);
     int sight_ok = (sight_obj >= 0x1000000000ull && sight_obj < 0x8000000000ull);
     int32_t s_idx = sight_ok ? rd32(sight_obj + 0x48) : -1;
-    int is_sniper = (t_idx == 1 || s_idx == 86707) ? 1 : 0;
 
-    float zfov = 74.0f;
-    if (is_sniper) zfov = 8.5f;
-    else if (s_idx == 63733) zfov = 28.0f;
-    else if (s_idx == 86712) zfov = 38.0f;
-    else if (t_idx == 46) zfov = 48.0f;
+    if (zfov < 4.0f || zfov > 80.0f || zfov != zfov) {
+        int is_sniper = (t_idx == 1 || s_idx == 86707) ? 1 : 0;
+        if (is_sniper) {
+            zfov = (s_idx == 63733) ? 8.5f : 11.0f;        /* Sniper scopes (8.5° - 11.0°) */
+        } else if (t_idx == 46) {
+            /* Pistol (62° base) divided by BL2 sight divisor */
+            if (s_idx == 63733) zfov = 62.0f / 2.43f;      /* Maliwan/High pistol scope -> 25.5° */
+            else if (s_idx == 86712) zfov = 62.0f / 1.78f; /* Tediore/Dahl pistol optic -> 34.8° */
+            else zfov = 62.0f;                             /* Native BL2 Iron-Sight Pistol -> 62.0° */
+        } else {
+            /* AR / SMG / Shotgun / Launcher */
+            if (s_idx == 63733) zfov = 52.0f / 2.43f;      /* High-zoom rifle/SMG scope -> 21.4° */
+            else if (s_idx == 86712) zfov = 52.0f / 1.78f; /* Medium rifle/SMG optic -> 29.2° */
+            else zfov = 65.0f;                             /* Native BL2 Iron-Sight / Launcher -> 65.0° */
+        }
+    }
     g_weap_zoom_fov = zfov;
+    cheat_log("[bl2-weap] EQUIPPED weap=0x%llx type=%d sight=%d native_zfov=%.1f",
+              (unsigned long long)weap, t_idx, s_idx, zfov);
 }
+
 
 static void bl2_apply_direct_touch_look(void *live_pc) {
     if (!g_pc_cls || !live_pc) return;
@@ -1874,20 +1911,18 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
     double raw_dx = g_bl2_drain_x;
     double raw_dy = g_bl2_drain_y;
 
-    /* Hip-fire is strictly 1.0x; ADS scales 1:1 with live camera FOV for every weapon */
+    /* Native Borderlands 2 linear ADS sensitivity scaling: ZoomedFOV / BaseFOV */
     double fov_mult = 1.0;
     if (ads_active) {
         const char *ae = getenv("DM_ADS_SENS");
         if (ae && *ae && atof(ae) > 0.05) {
             fov_mult = atof(ae);
         } else if (live_fov < g_base_fov - 1.0f && live_fov >= 4.0f) {
-            double half_live = (double)live_fov * 0.008726646259971648;
-            double half_base = (double)g_base_fov * 0.008726646259971648;
-            fov_mult = __builtin_tan(half_live) / __builtin_tan(half_base);
-            if (fov_mult < 0.04) fov_mult = 0.04;
+            fov_mult = (double)live_fov / (double)g_base_fov;
+            if (fov_mult < 0.07) fov_mult = 0.07;
             if (fov_mult > 1.00) fov_mult = 1.00;
         } else {
-            fov_mult = 0.55;
+            fov_mult = 0.75;
         }
     }
 
