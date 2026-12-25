@@ -691,6 +691,22 @@ static void cheat_log(const char *fmt, ...) {
     fprintf(f, "[%02d:%02d:%02d] %s\n", tm.tm_hour, tm.tm_min, tm.tm_sec, b);
     fclose(f);
 }
+static void touch_log(const char *fmt, ...) {
+    static int tlog_on = -1;
+    if (tlog_on < 0) {
+        const char *e = getenv("DM_TOUCH_LOG");
+        tlog_on = (e && e[0] == '1') ? 1 : 0;   /* Disabled by default even without dm/env */
+    }
+    if (!tlog_on || !g_dir[0]) return;
+    char b[512]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    char p[1200]; snprintf(p, sizeof p, "%s/touch.log", g_dir);
+    FILE *f = fopen(p, "a");
+    if (!f) return;
+    time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
+    fprintf(f, "[%02d:%02d:%02d] %s\n", tm.tm_hour, tm.tm_min, tm.tm_sec, b);
+    fclose(f);
+}
+
 static int cheat_name_is(uint64_t obj, const char *want) {
     if (!obj) return 0;
     int32_t idx = rd32(obj + 0x48);
@@ -1652,23 +1668,23 @@ static void bl2_find_turn_offsets(void) {
         if (o < 0x1000000000ull || o >= 0x1a00000000ull) continue;
         if (!g_pc_cls && cheat_name_is(o, "WillowPlayerController") && cheat_has_member(o)) {
             g_pc_cls = o;
-            cheat_log("[bl2-rot] LOCKED WillowPlayerController cls=0x%llx", (unsigned long long)g_pc_cls);
+            touch_log("[bl2-rot] LOCKED WillowPlayerController cls=0x%llx", (unsigned long long)g_pc_cls);
         }
         int esz = (int)rd32(o + 0x6c);
         int off = (int)rd32(o + 0x7c);
         if (g_cam_off < 0 && esz == 8 && off >= 0x200 && off < 0x1000 && cheat_name_is(o, "PlayerCamera")) {
             g_cam_off = off;
-            cheat_log("[bl2-rot] LOCKED PlayerCamera @+0x%x", g_cam_off);
+            touch_log("[bl2-rot] LOCKED PlayerCamera @+0x%x", g_cam_off);
         } else if (g_pc_fov_off < 0 && esz == 4 && off >= 0x200 && off < 0x800 &&
                    (cheat_name_is(o, "DesiredFOV") || cheat_name_is(o, "FOVAngle"))) {
             g_pc_fov_off = off;
-            cheat_log("[bl2-rot] LOCKED PC.FOV @+0x%x", g_pc_fov_off);
+            touch_log("[bl2-rot] LOCKED PC.FOV @+0x%x", g_pc_fov_off);
         } else if (g_pawn_off < 0 && esz == 8 && off >= 0x80 && off < 0x400 && cheat_name_is(o, "Pawn")) {
             g_pawn_off = off;
-            cheat_log("[bl2-rot] LOCKED Pawn @+0x%x", g_pawn_off);
+            touch_log("[bl2-rot] LOCKED Pawn @+0x%x", g_pawn_off);
         } else if (g_weap_off < 0 && esz == 8 && off >= 0x100 && off < 0x800 && cheat_name_is(o, "Weapon")) {
             g_weap_off = off;
-            cheat_log("[bl2-rot] LOCKED Weapon @+0x%x", g_weap_off);
+            touch_log("[bl2-rot] LOCKED Weapon @+0x%x", g_weap_off);
         }
     }
 
@@ -1676,12 +1692,13 @@ static void bl2_find_turn_offsets(void) {
     if (!cam_cls) cam_cls = cheat_class_with_member("PlayerCamera", "GetFOVAngle");
     if (cam_cls) {
         g_fn_getfov = cheat_member(cam_cls, "GetFOVAngle", NULL);
-        if (g_fn_getfov) cheat_log("[bl2-rot] LOCKED GetFOVAngle=0x%llx", (unsigned long long)g_fn_getfov);
+        if (g_fn_getfov) touch_log("[bl2-rot] LOCKED GetFOVAngle=0x%llx", (unsigned long long)g_fn_getfov);
     }
     if (g_pc_cls) {
         __atomic_store_n(&g_rot_ready, 1, __ATOMIC_RELEASE);
     }
 }
+
 
 // Standalone 1:1 touch initialization (never depends on WillowCheatManager or cheat state)
 static int bl2_rot_init_standalone(void) {
@@ -1762,7 +1779,7 @@ static float bl2_read_live_fov(uintptr_t pc, float base_fov, int ads_active) {
 
     if (s_fov_angle_off == -2 && g_pc_cls && g_gobj_data && g_gobj_num > 0) {
         s_fov_angle_off = bl2_find_prop_inherited(g_pc_cls, "FOVAngle");
-        cheat_log("[bl2-fov] Prop PlayerController.FOVAngle offset = 0x%x", s_fov_angle_off);
+        touch_log("[bl2-fov] Prop PlayerController.FOVAngle offset = 0x%x", s_fov_angle_off);
     }
 
     uint64_t cam = 0;
@@ -1774,9 +1791,10 @@ static float bl2_read_live_fov(uintptr_t pc, float base_fov, int ads_active) {
         uint64_t cam_cls = rd64(cam + 0x50);
         if (cam_cls) {
             s_cam_cache_off = bl2_find_prop_inherited(cam_cls, "CameraCache");
-            cheat_log("[bl2-fov] Prop PlayerCamera.CameraCache offset = 0x%x", s_cam_cache_off);
+            touch_log("[bl2-fov] Prop PlayerCamera.CameraCache offset = 0x%x", s_cam_cache_off);
         }
     }
+
 
     if (!ads_active) return base_fov;
 
@@ -1830,7 +1848,7 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
     if (s_w_zfov_off == -2 && wcls && g_gobj_data && g_gobj_num > 0) {
         s_w_zfov_off = bl2_find_prop_inherited(wcls, "ZoomedFOV");
         if (s_w_zfov_off < 0) s_w_zfov_off = bl2_find_prop_inherited(wcls, "ZoomFOV");
-        cheat_log("[bl2-weap] Prop WillowWeapon.ZoomedFOV offset = 0x%x", s_w_zfov_off);
+        touch_log("[bl2-weap] Prop WillowWeapon.ZoomedFOV offset = 0x%x", s_w_zfov_off);
     }
 
     float zfov = 0.0f;
@@ -1871,7 +1889,7 @@ static void bl2_poll_equipped_weapon(uintptr_t pc) {
         }
     }
     g_weap_zoom_fov = zfov;
-    cheat_log("[bl2-weap] EQUIPPED weap=0x%llx type=%d sight=%d native_zfov=%.1f",
+    touch_log("[bl2-weap] EQUIPPED weap=0x%llx type=%d sight=%d native_zfov=%.1f",
               (unsigned long long)weap, t_idx, s_idx, zfov);
 }
 
@@ -1888,7 +1906,7 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
         g_pitch_offs[0] = 0xa4; g_num_pitch = 1;
         g_yaw_offs[0]   = 0xa8; g_num_yaw   = 1;
         g_mirrors_done  = 0;
-        cheat_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
+        touch_log("[bl2-rot] LIVE PlayerController=0x%llx", (unsigned long long)g_pc_inst);
     }
 
     bl2_poll_equipped_weapon(pc);
@@ -1929,7 +1947,7 @@ static void bl2_apply_direct_touch_look(void *live_pc) {
     if (ads_active != s_last_ads || (ads_active && __builtin_fabsf(live_fov - s_last_logged_fov) > 1.5f)) {
         s_last_ads = ads_active;
         s_last_logged_fov = live_fov;
-        cheat_log("[bl2-fov] ads=%d zl=%d base=%.1f live=%.2f mult=%.3f",
+        touch_log("[bl2-fov] ads=%d zl=%d base=%.1f live=%.2f mult=%.3f",
                   (int)g_bl2_ads_held, (int)g_bl2_manual_zl, g_base_fov, live_fov, fov_mult);
     }
 
