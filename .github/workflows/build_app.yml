@@ -58,26 +58,17 @@ jobs:
       - name: Configure Google Maven Central mirror
         run: |
           mkdir -p ~/.gradle/init.d
-          cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
-          allprojects {
-              buildscript {
-                  repositories {
-                      maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
-                  }
-              }
-              repositories {
-                  maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
-              }
-          }
+          MIRROR_HOST="maven-central.storage-download.googleapis.com"
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<EOF
           settingsEvaluated { settings ->
               settings.pluginManagement {
                   repositories {
-                      maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+                      maven { url = uri("https://${MIRROR_HOST}/maven2/") }
                   }
               }
               settings.dependencyResolutionManagement {
                   repositories {
-                      maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+                      maven { url = uri("https://${MIRROR_HOST}/maven2/") }
                   }
               }
           }
