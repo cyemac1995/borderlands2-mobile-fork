@@ -329,21 +329,26 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
         String imp = ((SaveTransfer) saves()).applyPending();
         if (imp != null) android.widget.Toast.makeText(this, imp.startsWith("!") ? imp.substring(1) : imp, android.widget.Toast.LENGTH_LONG).show();
     }
- private void seedDefaultEnv(File downloads) {
-    File envFile = new File(downloads, DATA_DIR + "/dm/env");
-    if (envFile.exists()) return;
-    try {
-        File parent = envFile.getParentFile();
-        if (parent != null && !parent.exists()) parent.mkdirs();
-        try (InputStream in = getAssets().open("dm/env");
-             OutputStream out = new FileOutputStream(envFile)) {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    private void seedDefaultEnv(File downloads) {
+        File envFile = new File(downloads, DATA_DIR + "/dm/env");
+        if (envFile.isFile() && envFile.length() > 0) return;
+        try {
+            File parent = envFile.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            File tmp = new File(parent, "env.tmp");
+            try (InputStream in = getAssets().open("dm/env");
+                 OutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            if (envFile.exists()) envFile.delete();
+            tmp.renameTo(envFile);
+        } catch (Exception e) {
+            android.util.Log.e("dm", "seedDefaultEnv failed: " + e);
         }
-    } catch (Exception ignored) {}
-}
-    
+    }
+
  private static void stripEnvKeys(File envFile, String... keys) {
      if (!envFile.isFile()) return;
      try {
@@ -799,7 +804,7 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
             try { Os.setenv("DM_DERIVED", new File(runtime, "derived.tsv").getAbsolutePath(), true); } catch (ErrnoException e) { showStartError(getString(R.string.dmAndroidStorage)); return; }
 
             if (DOOM) {
-            seedDefaultEnv(downloads);
+                seedDefaultEnv(downloads);
                 applyPendingImport();
                 stripEnvKeys(new File(downloads, DATA_DIR + "/dm/env"), "DM_PRESENT_MAX_HZ", "DM_ZEROFG", "DM_GFX_SLOTS", "DM_SWIPE_SMOOTH");
                                 GearSettings.applyEnv(this);
