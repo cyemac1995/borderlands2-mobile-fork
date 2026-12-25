@@ -857,6 +857,8 @@ final class Tl2Gear {
      };
  }
  // ---- [BL2] Vulkan Pipeline Cache Limit (takes effect immediately; dm/env DM_GFX_PIPE_LIMIT takes priority when set)
+  static boolean bl2PipeFromEnv = false;
+
  static GearSettings.Section bl2PipeLimit() {
      return new GearSettings.Section() {
          android.widget.SeekBar sb;
@@ -872,7 +874,7 @@ final class Tl2Gear {
              g.heading(box, g.when("Pipeline Cache Limit", true));
              String envPipe = null;
              try { envPipe = Os.getenv("DM_GFX_PIPE_LIMIT"); } catch (Throwable ignored) {}
-             boolean envOverride = (envPipe != null && !envPipe.trim().isEmpty());
+             boolean envOverride = bl2PipeFromEnv && (envPipe != null && !envPipe.trim().isEmpty());
 
              int saved = g.gamePrefs().getInt("bl2_pipe_limit", 131072);
              int idx = 4; // Default 131,072
@@ -898,19 +900,19 @@ final class Tl2Gear {
          public void save(GearSettings g, SharedPreferences.Editor game, SharedPreferences.Editor pad) {
              int chosen = steps[sb.getProgress()];
              game.putInt("bl2_pipe_limit", chosen);
-             String envPipe = null;
-             try { envPipe = Os.getenv("DM_GFX_PIPE_LIMIT"); } catch (Throwable ignored) {}
-             if ((envPipe == null || envPipe.trim().isEmpty()) && g.a instanceof DmActivity && ((DmActivity) g.a).libraryLoaded()) {
+             if (!bl2PipeFromEnv && g.a instanceof DmActivity && ((DmActivity) g.a).libraryLoaded()) {
                  try { DmActivity.nativeSetPipeLimit(chosen); } catch (Throwable ignored) {}
              }
          }
          public void env(GearSettings g) throws ErrnoException {
-             int saved = g.gamePrefs().getInt("bl2_pipe_limit", 131072);
-             Os.setenv("DM_GFX_PIPE_LIMIT", String.valueOf(saved), false); // overwrite=false keeps dm/env priority
+             String existing = Os.getenv("DM_GFX_PIPE_LIMIT");
+             bl2PipeFromEnv = (existing != null && !existing.trim().isEmpty());
+             // Do NOT call Os.setenv("DM_GFX_PIPE_LIMIT", ...) here—DmActivity.nativeStart already calls nativeSetPipeLimit(savedPipe) right after nativeStart!
          }
      };
  }
 
+ 
  // ---- [BL2] Touch Camera Smoothing (0% = raw 1:1 instant response, 15% = default, up to 50%)
  static GearSettings.Section bl2SwipeSmooth() {
      return new GearSettings.Section() {
