@@ -253,9 +253,18 @@ static const char *anom_classify(int prio, const char *tag, const char *s) {
 
     return NULL; // Normal behavior -> ignored
 }
+static _Atomic int g_anom_enabled = 1;
+static int g_anom_from_env = 0;
+
+JNIEXPORT void JNICALL
+Java_com_xiaoboluo_d2r_DmActivity_nativeSetAnomalyLog(JNIEnv *env, jclass cls, jboolean on) {
+    (void)env; (void)cls;
+    if (g_anom_from_env) return;   // dm/env DM_ANOMALY_LOG takes priority when set
+    atomic_store(&g_anom_enabled, on ? 1 : 0);
+}
 
 static void anom_record_and_check(int prio, const char *tag, const char *s) {
-    if (!g_anom_path[0] || g_anom_capped) return;
+    if (!g_anom_path[0] || g_anom_capped || !atomic_load(&g_anom_enabled)) return;
     const char *why = anom_classify(prio, tag, s);
     if (!why) return;
 
@@ -419,15 +428,14 @@ static void log_init(void) {
     if (rename(g_anom_path, aprev) && errno != ENOENT) unlink(g_anom_path);
 
 #ifdef DM_GAME_BL2
-    // [BL2] 日志总开关在 dm/env：DM_LOG=0 关、1 开（缺省 0 = 关）。关掉时不建 boot.log、不刷 logcat，崩溃标记照旧
-    // [BL2] the log switch lives in dm/env: DM_LOG=0 off, 1 on (default 0 = off); a closed switch writes no boot.log / logcat lines
-    int log_on = 0;
+    int log_on = 0, anom_on = 1;
     { char ep[1200]; snprintf(ep, sizeof ep, "%s/dm/env", g_src); FILE *ef = fopen(ep, "r");
       if (ef) { char l[512]; while (fgets(l, sizeof l, ef)) { char *p = l; while (*p == ' ' || *p == '\t') p++;
-          if (!strncmp(p, "DM_LOG=", 7)) { log_on = atoi(p + 7); break; } } fclose(ef); } }
-    if (!log_on) {
-        g_log_off = 1;
-    }
+          if (!strncmp(p, "DM_LOG=", 7)) log_on = atoi(p + 7);
+          else if (!strncmp(p, "DM_ANOMALY_LOG=", 15)) { anom_on = atoi(p + 15); g_anom_from_env = 1; }
+      } fclose(ef); } }
+    if (!log_on) g_log_off = 1;
+    atomic_store(&g_anom_enabled, anom_on ? 1 : 0);
 #endif
 
     snprintf(g_crash_flag, sizeof g_crash_flag, "%s/dm-crash.txt", g_files);
@@ -1267,3 +1275,10 @@ JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeSetLiveFpsZeroFg(
     LOG("[java] live fps=%d zfg=%d (effective cap=%d Hz)", fps, zfg, eff_fps);
 }
 
+extern void xbg_game_set_pipe_limit(int limit);
+
+JNIEXPORT void JNICALL
+Java_com_xiaoboluo_d2r_DmActivity_nativeSetPipeLimit(JNIEnv *env, jclass cls, jint limit) {
+    (void)env; (void)cls;
+    xbg_game_set_pipe_limit((int)limit);
+}
