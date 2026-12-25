@@ -65,6 +65,8 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     static native void nativeSurface(Object surface, int w, int h);
     static native void nativeRefresh(float hz);
     static native void nativeSetLiveFpsZeroFg(int fps, int zfg);
+    static native void nativeSetPipeLimit(int limit);
+    static native void nativeSetAnomalyLog(boolean on);
     static native void nativeFrameStats(float[] out);   // [DOOM] {fps, mean ms, max ms, GPU ms} over the last 0.5 s
     static native void nativeTouch(int n, int[] ids, float[] xs, float[] ys);
     static native boolean nativeTl2UiTap(float x, float y);   // [TL2] hle_tl2_ui.c: tap on a console menu item (picture fractions); false = not taken
@@ -237,6 +239,31 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     @Override public boolean ready() { return started; }
     @Override public void hold(boolean on) { if (!libraryLoaded) return; try { nativeHold(on); } catch (UnsatisfiedLinkError e) { android.util.Log.e("dm", "nativeHold missing: the game is not paused (" + e.getMessage() + ")"); } }
     @Override public void gameSettings() { new GearSettings(this).show(); }   // [front] the shared gear (Tl2Gear.java)
+        String anomalyRowLabel() {
+        String envAnom = null;
+        try { envAnom = Os.getenv("DM_ANOMALY_LOG"); } catch (Throwable ignored) {}
+        if (envAnom != null && !envAnom.trim().isEmpty()) {
+            boolean on = !"0".equals(envAnom.trim());
+            return "Performance bug detection: " + (on ? "On" : "Off") + " (dm/env)";
+        }
+        boolean on = doomPrefs().getBoolean("bl2_anomaly_log", true);
+        return "Performance bug detection: " + (on ? "On" : "Off");
+    }
+
+    String toggleAnomalyLog() {
+        String envAnom = null;
+        try { envAnom = Os.getenv("DM_ANOMALY_LOG"); } catch (Throwable ignored) {}
+        if (envAnom != null && !envAnom.trim().isEmpty()) {
+            return "Controlled by DM_ANOMALY_LOG in dm/env";
+        }
+        boolean next = !doomPrefs().getBoolean("bl2_anomaly_log", true);
+        doomPrefs().edit().putBoolean("bl2_anomaly_log", next).apply();
+        if (libraryLoaded) {
+            try { nativeSetAnomalyLog(next); } catch (Throwable ignored) {}
+        }
+        return next ? "Performance bug detection enabled (logs/anomaly.log)" : "Performance bug detection disabled";
+    }
+
     // [TL2] the mod manager as its own pause-menu row (FrontMenu.Host.portRows), right after "Game settings…"
     @Override public String[] portRows() { return TL2 && !DOS2 ? new String[]{ Ui.t(this, "Моды…", "Mods…") } : null; }
     @Override public void portRow(int i) { if (TL2 && !DOS2 && i == 0) runOnUiThread(() -> Tl2Gear.showMods(new GearSettings(this), null)); }
@@ -815,6 +842,20 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
         }
         if (DOS2) dos2PipeSeed();   // [DOS2] NR-31: the APK's portable pipeline warm-up seed into files/ before the engine starts
         int result = nativeStart(getFilesDir().getAbsolutePath(), ext.getAbsolutePath(), src, Locale.getDefault().toLanguageTag());
+        if (BL2 && result >= 0) {
+            String envPipe = null, envAnom = null;
+            try { envPipe = Os.getenv("DM_GFX_PIPE_LIMIT"); } catch (Throwable ignored) {}
+            if (envPipe == null || envPipe.trim().isEmpty()) {
+                int savedPipe = doomPrefs().getInt("bl2_pipe_limit", 131072);
+                try { nativeSetPipeLimit(savedPipe); } catch (Throwable ignored) {}
+            }
+            try { envAnom = Os.getenv("DM_ANOMALY_LOG"); } catch (Throwable ignored) {}
+            if (envAnom == null || envAnom.trim().isEmpty()) {
+                boolean savedAnom = doomPrefs().getBoolean("bl2_anomaly_log", true);
+                try { nativeSetAnomalyLog(savedAnom); } catch (Throwable ignored) {}
+            }
+        }
+
         if (DOOM) { nativeLogReady = true; flushCrumbs(); crumb("nativeStart " + result); }
         if (D3) padSurfaceEnv();   // [DOS2] dm/env is read by nativeStart, so its pad switches apply from here
         if (DOS2) { dos2TouchUiEnv(); if (result >= 0) { dos2ColumnApply(); Tl2Gear.dos2FpsApply(this); Tl2Gear.dos2SustainedApply(this); } }   // [DOS2] ... and the frame rate target's display mode + boot line   // [DOS2] the column's state with the pad known by now

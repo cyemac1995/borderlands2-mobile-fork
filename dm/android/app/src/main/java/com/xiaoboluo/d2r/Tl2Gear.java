@@ -60,6 +60,7 @@ final class Tl2Gear {
                 l.add(bl2FpsLimit()); l.add(note(R.string.d3_fps_note));
         if (DmActivity.BL2) l.add(bl2ZeroFg());
 		if (DmActivity.BL2) l.add(bl2ZeroFgLatency());
+        if (DmActivity.BL2) l.add(bl2PipeLimit());
         if (DmActivity.BL2) l.add(bl2SwipeSmooth());
         if (a.drivers() != null) { l.add(GearPages.driver(a.drivers())); l.add(note(R.string.d3_driver_note)); }   // [BL2] 系统驱动 / 开源驱动（自己选 ZIP）
         l.add(GearPages.rumble());
@@ -853,6 +854,60 @@ final class Tl2Gear {
         Os.setenv("DM_VK_PRESENT", "fifo", false);
     }
 }
+     };
+ }
+ // ---- [BL2] Vulkan Pipeline Cache Limit (takes effect immediately; dm/env DM_GFX_PIPE_LIMIT takes priority when set)
+ static GearSettings.Section bl2PipeLimit() {
+     return new GearSettings.Section() {
+         android.widget.SeekBar sb;
+         final int[] steps = {8192, 16384, 32768, 65536, 131072};
+         final String[] labels = {
+             "8,192 (Low RAM — 4 GB)",
+             "16,384 (Balanced — 6 GB)",
+             "32,768 (Default — 8 GB)",
+             "65,536 (High — 8–12 GB)",
+             "131,072 (Max — 12 GB+, zero evictions)"
+         };
+         public void build(GearSettings g, LinearLayout box) {
+             g.heading(box, g.when("Pipeline Cache Limit", true));
+             String envPipe = null;
+             try { envPipe = Os.getenv("DM_GFX_PIPE_LIMIT"); } catch (Throwable ignored) {}
+             boolean envOverride = (envPipe != null && !envPipe.trim().isEmpty());
+
+             int saved = g.gamePrefs().getInt("bl2_pipe_limit", 131072);
+             int idx = 4; // Default 131,072
+             for (int i = 0; i < steps.length; i++) {
+                 if (steps[i] == saved) { idx = i; break; }
+             }
+
+             TextView val = g.note(box, envOverride
+                 ? envPipe.trim() + " (Overridden by dm/env)"
+                 : labels[idx]);
+             sb = new android.widget.SeekBar(g.a);
+             sb.setMax(steps.length - 1);
+             sb.setProgress(idx);
+             sb.setEnabled(!envOverride);
+             sb.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+                 public void onProgressChanged(android.widget.SeekBar s, int p, boolean u) { val.setText(labels[p]); }
+                 public void onStartTrackingTouch(android.widget.SeekBar s) {}
+                 public void onStopTrackingTouch(android.widget.SeekBar s) {}
+             });
+             box.addView(sb);
+             g.note(box, "Higher values prevent shader eviction stutters during Badass Loader fights (~150–280 MB RAM at 131,072). If DM_GFX_PIPE_LIMIT is set in dm/env, dm/env takes priority.");
+         }
+         public void save(GearSettings g, SharedPreferences.Editor game, SharedPreferences.Editor pad) {
+             int chosen = steps[sb.getProgress()];
+             game.putInt("bl2_pipe_limit", chosen);
+             String envPipe = null;
+             try { envPipe = Os.getenv("DM_GFX_PIPE_LIMIT"); } catch (Throwable ignored) {}
+             if ((envPipe == null || envPipe.trim().isEmpty()) && g.a instanceof DmActivity && ((DmActivity) g.a).libraryLoaded()) {
+                 try { DmActivity.nativeSetPipeLimit(chosen); } catch (Throwable ignored) {}
+             }
+         }
+         public void env(GearSettings g) throws ErrnoException {
+             int saved = g.gamePrefs().getInt("bl2_pipe_limit", 131072);
+             Os.setenv("DM_GFX_PIPE_LIMIT", String.valueOf(saved), false); // overwrite=false keeps dm/env priority
+         }
      };
  }
 
