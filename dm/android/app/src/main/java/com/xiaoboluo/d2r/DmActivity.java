@@ -67,6 +67,7 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     static native void nativeSetLiveFpsZeroFg(int fps, int zfg);
     static native void nativeSetPipeLimit(int limit);
     static native void nativeSetAnomalyLog(boolean on);
+    static native void nativeCpuCores(int mode);
     static native void nativeFrameStats(float[] out);   // [DOOM] {fps, mean ms, max ms, GPU ms} over the last 0.5 s
     static native void nativeTouch(int n, int[] ids, float[] xs, float[] ys);
     static native boolean nativeTl2UiTap(float x, float y);   // [TL2] hle_tl2_ui.c: tap on a console menu item (picture fractions); false = not taken
@@ -262,6 +263,44 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
             try { nativeSetAnomalyLog(next); } catch (Throwable ignored) {}
         }
         return next ? "Performance bug detection enabled (logs/anomaly.log)" : "Performance bug detection disabled";
+    }
+    static boolean bl2CpuFromEnv;
+
+    private static boolean hasEnvKey(File envFile, String key) {
+        if (!envFile.isFile()) return false;
+        try {
+            for (String line : Files.readAllLines(envFile.toPath(), StandardCharsets.UTF_8)) {
+                if (line.trim().startsWith(key + "=")) return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    String cpuCoresRowLabel() {
+        if (bl2CpuFromEnv) {
+            String v = null;
+            try { v = Os.getenv("DM_CPU_CORES"); } catch (Throwable ignored) {}
+            String cur = v == null || v.trim().isEmpty() ? "auto" : v.trim();
+            return "CPU cores: " + cur + " (dm/env)";
+        }
+        int m = Math.max(0, Math.min(2, doomPrefs().getInt("bl2_cpu_cores_mode", 0)));
+        String name = m == 1 ? "Big" : m == 2 ? "All" : "Auto";
+        return "CPU cores: " + name;
+    }
+
+    String toggleCpuCores() {
+        if (bl2CpuFromEnv) {
+            return "Controlled by DM_CPU_CORES in dm/env";
+        }
+        int cur = Math.max(0, Math.min(2, doomPrefs().getInt("bl2_cpu_cores_mode", 0)));
+        int next = (cur + 1) % 3;
+        doomPrefs().edit().putInt("bl2_cpu_cores_mode", next).apply();
+        if (libraryLoaded) {
+            try { nativeCpuCores(next); } catch (Throwable ignored) {}
+        }
+        return next == 1 ? "CPU cores: Big (Max MHz & FPS)"
+             : next == 2 ? "CPU cores: All (Unpinned across all cores)"
+                         : "CPU cores: Auto (Balanced placement)";
     }
 
     // [TL2] the mod manager as its own pause-menu row (FrontMenu.Host.portRows), right after "Game settings…"
@@ -763,11 +802,17 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
             seedDefaultEnv(downloads);
                 applyPendingImport();
                 stripEnvKeys(new File(downloads, DATA_DIR + "/dm/env"), "DM_PRESENT_MAX_HZ", "DM_ZEROFG", "DM_GFX_SLOTS", "DM_SWIPE_SMOOTH");
-                GearSettings.applyEnv(this);
+                                GearSettings.applyEnv(this);
+                File envFile = new File(downloads, DATA_DIR + "/dm/env");
+                bl2CpuFromEnv = hasEnvKey(envFile, "DM_CPU_CORES");
                 int zfg = doomPrefs().getInt("zerofg_mode", 0);
+                int cpuMode = Math.max(0, Math.min(2, doomPrefs().getInt("bl2_cpu_cores_mode", 0)));
                 try {
                     Os.setenv("DM_ZEROFG", String.valueOf(zfg), true);
                     if (zfg == 1) Os.setenv("DM_PRESENT_MAX_HZ", "30", true);
+                    if (!bl2CpuFromEnv) {
+                        Os.setenv("DM_CPU_CORES", cpuMode == 1 ? "big" : cpuMode == 2 ? "all" : "auto", true);
+                    }
                 } catch (ErrnoException ignored) {}
             }
             if (DOS2) gpuSafeEnv();

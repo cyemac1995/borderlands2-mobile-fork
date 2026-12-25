@@ -61,7 +61,7 @@ final class FrontMenu implements PauseMenu.Listener {
     private boolean open, dialog;
     private int[] ids = new int[0];
     static final int R_PORT = 100;   // R_PORT + i: the port's own row i (Host.portRows)
-    static final int R_RESUME = 0, R_SETTINGS = 1, R_PAD = 2, R_EDIT = 3, R_MODE = 4, R_EXPORT = 5, R_IMPORT = 6, R_QUIT = 7, R_UPDATES = 8, R_ANOMALY = 9;
+    static final int R_RESUME = 0, R_SETTINGS = 1, R_PAD = 2, R_EDIT = 3, R_MODE = 4, R_EXPORT = 5, R_IMPORT = 6, R_QUIT = 7, R_UPDATES = 8, R_ANOMALY = 9, R_CPU = 10;
     FrontMenu(Activity a, Host h, Pad p, FrameLayout frame) {
         act = a; host = h; pad = p;
         menu = new PauseMenu(a, this); menu.setVisibility(View.GONE);
@@ -123,18 +123,19 @@ final class FrontMenu implements PauseMenu.Listener {
 
     private void rebuild() {
         String[] port = host.portRows(); int np = port == null ? 0 : port.length;
-        int[] all = new int[10 + np]; int k = 0; all[k++] = R_RESUME; all[k++] = R_SETTINGS;
+        int[] all = new int[11 + np]; int k = 0; all[k++] = R_RESUME; all[k++] = R_SETTINGS;
         for (int i = 0; i < np; i++) all[k++] = R_PORT + i;
-        for (int r : new int[]{R_PAD, R_EDIT, R_MODE, R_EXPORT, R_IMPORT, R_UPDATES, R_ANOMALY, R_QUIT}) all[k++] = r;
+        for (int r : new int[]{R_PAD, R_EDIT, R_CPU, R_MODE, R_EXPORT, R_IMPORT, R_UPDATES, R_ANOMALY, R_QUIT}) all[k++] = r;
         int n = 0; int[] use = new int[all.length];
         for (int r : all) {
             if (r == R_MODE && host.modeKind() == MODE_NONE) continue;
             if ((r == R_EXPORT || r == R_IMPORT) && host.saves() == null) continue;
             if (r == R_EDIT && pad == null) continue;
             if (r == R_UPDATES && !host.updates()) continue;
-            if (r == R_ANOMALY && !(DmActivity.BL2 && host instanceof DmActivity)) continue;
+            if ((r == R_ANOMALY || r == R_CPU) && !(DmActivity.BL2 && host instanceof DmActivity)) continue;
             use[n++] = r;
         }
+
         ids = java.util.Arrays.copyOf(use, n);
         String[] labels = new String[n]; int danger = -1;
         for (int i = 0; i < n; i++) { labels[i] = label(ids[i]); if (ids[i] == R_QUIT) danger = i; }
@@ -154,9 +155,9 @@ final class FrontMenu implements PauseMenu.Listener {
             case R_EXPORT: return t("Экспорт сохранения", "Export save");
             case R_IMPORT: return t("Импорт сохранения…", "Import save…");
             case R_UPDATES: return t("Проверить обновления", "Check for updates");
+            case R_CPU: return ((DmActivity) host).cpuCoresRowLabel();
             case R_ANOMALY: return ((DmActivity) host).anomalyRowLabel();
             default: return t("Выйти из игры", "Quit game");
-
         }
     }
 
@@ -193,6 +194,10 @@ final class FrontMenu implements PauseMenu.Listener {
                     : t("Сохранено: saves/", "Saved: saves/") + res)); }, "front-export").start(); break; }
             case R_IMPORT: importSave(); break;
             case R_UPDATES: host.checkUpdates(); break;
+            case R_CPU:
+                menu.setNote(((DmActivity) host).toggleCpuCores());
+                rebuild();
+                break;
             case R_ANOMALY:
                 menu.setNote(((DmActivity) host).toggleAnomalyLog());
                 rebuild();
@@ -203,6 +208,7 @@ final class FrontMenu implements PauseMenu.Listener {
                 break;
         }
     }
+    
     // a dialog over the menu: the game stays held until both are gone
     private void dialog(AlertDialog d) {
         dialog = true;
