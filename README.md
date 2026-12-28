@@ -168,9 +168,7 @@ PC. Do not commit or share the dump, the generated *.xgs shaders, or APKs built 
 
 • Affiliated with Gearbox Software, 2K or Nintendo.
 ```
-##Upstream
 
-This repository (cyemac1995/borderlands2-mobile-fork) is a fork of biigdrong/borderlands2-mobile (https://github.com/biigdrong/borderlands2-mobile), which is built on Desm0nt/divinity-original-sin-2-port with DM_GAME=bl2. Framework-level documentation (install flow, driver packaging, dependency list) still lives in those projects and is mirrored under docs/upstream and README-DOS2.md.
 
 ## Credits & Acknowledgements
 
