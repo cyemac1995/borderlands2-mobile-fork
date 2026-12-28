@@ -783,11 +783,11 @@ final class Tl2Gear {
      return false;
  }
 
- static boolean isZfgOptionAllowed(int fps, boolean hz120, int optionIdx) {
+static boolean isZfgOptionAllowed(int fps, boolean hz120, int optionIdx) {
      if (optionIdx == 0) return true; // Off is always selectable
-     if (fps == 30) return optionIdx == 1; // 2x: 30 -> 60 FPS (works on both 60 Hz & 120 Hz)
-     if (fps == 40) return hz120 ? (optionIdx == 4) : (optionIdx == 3); // 120 Hz -> 2x (40->80), 60 Hz -> 1.5x (40->60)
-     if (fps == 60) return hz120 && (optionIdx == 2); // 120 Hz -> 2x (60->120), 60 Hz -> Off only
+     if (fps == 30) return optionIdx == 1; // 2x: 30 -> 60 FPS (enabled on both 60 Hz & 120 Hz)
+     if (fps == 40) return hz120 ? (optionIdx == 3 || optionIdx == 4) : (optionIdx == 3); // 120 Hz -> 1.5x (60) & 2x (80); 60 Hz -> 1.5x (60)
+     if (fps == 60) return hz120 && (optionIdx == 2); // 120 Hz -> 2x (60->120); 60 Hz -> Off only
      return false;
  }
 
