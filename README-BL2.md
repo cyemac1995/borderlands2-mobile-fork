@@ -73,7 +73,7 @@ Copy work/bl2/oodle/job to your phone, add DM_OODLE_JOB=/sdcard/Download/Borderl
 3. Rebuild the decoded packages on PC:
 ```ini
 python tools/bl2_oodle_job.py rebuild work/bl2/oodle/job.out work/bl2/oodle/job.json work/bl2/decoded
-Gamitin ang code nang may pag-iingat.
+
 ```
 Step 4: Build dmsh_xlate & Translate All Shaders (dm/shaders/)
 
