@@ -1025,75 +1025,84 @@ int present_body(VkImage source,VkFormat source_format,uint32_t width,uint32_t h
             barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = 0;
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
         } else {
-        // 1. Blit & present synthesized frame (`zfg_t`: 0.5f for 2x, 0.333f for 1.5x) using slot 0 — NO CPU fence wait!
+            // 1. Blit & present synthesized frame (`zfg_t`: 0.5f for 2x, 0.333f for 1.5x) using slot 0 — NO CPU fence wait!
+            VkImageBlit zsrc = src;
+            zsrc.srcOffsets[0] = {0, 0, 0};
+            zsrc.srcOffsets[1] = {int32_t(z_w), int32_t(z_h), 1};
+            vkCmdBlitImage(cmd, zfg::out_slot.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &zsrc, filter);
+            barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = 0;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+            if ((r = vkEndCommandBuffer(cmd))) return r;
 
-        VkImageBlit zsrc = src;
-        zsrc.srcOffsets[0] = {0, 0, 0};
-        zsrc.srcOffsets[1] = {int32_t(z_w), int32_t(z_h), 1};
-        vkCmdBlitImage(cmd, zfg::out_slot.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &zsrc, filter);
-        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = 0;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
-        if ((r = vkEndCommandBuffer(cmd))) return r;
+            VkPipelineStageFlags zstage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            VkSubmitInfo zsub{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            zsub.waitSemaphoreCount = waited ? 0 : 1; zsub.pWaitSemaphores = &acq; zsub.pWaitDstStageMask = &zstage;
+            zsub.commandBufferCount = 1; zsub.pCommandBuffers = &cmd;
+            zsub.signalSemaphoreCount = 1; zsub.pSignalSemaphores = &finished[index];
+            if ((r = vkQueueSubmit(queue, 1, &zsub, done))) return r;
+            in_flight[f] = true;
 
-        VkPipelineStageFlags zstage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-        VkSubmitInfo zsub{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        zsub.waitSemaphoreCount = waited ? 0 : 1; zsub.pWaitSemaphores = &acq; zsub.pWaitDstStageMask = &zstage;
-        zsub.commandBufferCount = 1; zsub.pCommandBuffers = &cmd;
-        zsub.signalSemaphoreCount = 1; zsub.pSignalSemaphores = &finished[index];
-        if ((r = vkQueueSubmit(queue, 1, &zsub, done))) return r;
-        in_flight[f] = true;
+            VkPresentInfoKHR zpi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+            zpi.waitSemaphoreCount = 1; zpi.pWaitSemaphores = &finished[index];
+            zpi.swapchainCount = 1; zpi.pSwapchains = &swapchain; zpi.pImageIndices = &index;
+            vkQueuePresentKHR(queue, &zpi);
 
-        VkPresentInfoKHR zpi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-        zpi.waitSemaphoreCount = 1; zpi.pWaitSemaphores = &finished[index];
-        zpi.swapchainCount = 1; zpi.pSwapchains = &swapchain; zpi.pImageIndices = &index;
-        vkQueuePresentKHR(queue, &zpi);
+            // Pace real frame after midpoint so SurfaceFlinger doesn't queue both frames into a latency well
+            if (pt_on_thread) {
+                long half_ns = (zfg::mode == 3) ?  8300000L   // 1.5x 40->60 FPS (aligns 3 frames to 0 / 16.7 / 33.3 ms on 60 Hz)
+                             : (zfg::mode == 4) ? 12200000L   // 2x 40->80 FPS (12.5 ms)
+                             : (zfg::mode == 2) ?  7800000L   // 2x 60->120 FPS (8.33 ms)
+                                                : 15800000L;  // 2x 30->60 FPS (16.67 ms)
+                struct timespec half_ts = {0, half_ns};
+                nanosleep(&half_ts, nullptr);
+            }
 
-        // Pace real frame after midpoint so SurfaceFlinger doesn't queue both frames into a latency well
-        if (pt_on_thread) {
-            long half_ns = (zfg::mode == 3) ?  8300000L   // 1.5x 40->60 FPS (aligns 3 frames to 0 / 16.7 / 33.3 ms on 60 Hz)
-                         : (zfg::mode == 4) ? 12200000L   // 2x 40->80 FPS (12.5 ms)
-                         : (zfg::mode == 2) ?  7800000L   // 2x 60->120 FPS (8.33 ms)
-                                            : 15800000L;  // 2x 30->60 FPS (16.67 ms)
-            struct timespec half_ts = {0, half_ns};
-            nanosleep(&half_ts, nullptr);
-        }
-
-        // 2. Now that `index` is handed to SurfaceFlinger, acquire `index2` on slot 1 (overlap) with ZERO mid-frame fence wait!
-        f = overlap_pool ? 1 : 0;
-        pool = f ? overlap_pool : command_pool;
-        cmd  = f ? overlap_command : command;
-        acq  = f ? overlap_acquired : acquired;
-        done = f ? overlap_fence : fence;
-        if (in_flight[f]) {
-            if ((r = vkWaitForFences(device, 1, &done, VK_TRUE, 10000000000ull))) return r;
-            if ((r = vkResetFences(device, 1, &done))) return r;
-            in_flight[f] = false;
-        }
-        waited = false;
-        r = vkAcquireNextImageKHR(device, swapchain, 50000000ull, acq, VK_NULL_HANDLE, &index);
-        if (r == VK_TIMEOUT || r == VK_NOT_READY) return 0; // Midpoint already presented; skip real blit on rare timeout
-        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { swap_dirty = true; return 0; }
-        if ((r = vkResetCommandPool(device, pool, 0))) return r;
-        if ((r = vkBeginCommandBuffer(cmd, &bi))) return r;
-        barrier.image = images[index];
-        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barrier.srcAccessMask = 0; barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
-        if (dx || dy || dw != int(extent.width) || dh != int(extent.height)) {
-            VkClearColorValue black{}; vkCmdClearColorImage(cmd, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &barrier.subresourceRange);
-            barrier.oldLayout = barrier.newLayout; barrier.srcAccessMask = barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            // 2. Now that `index` is handed to SurfaceFlinger, acquire `index2` on slot 1 (overlap) with ZERO mid-frame fence wait!
+            f = overlap_pool ? 1 : 0;
+            pool = f ? overlap_pool : command_pool;
+            cmd  = f ? overlap_command : command;
+            acq  = f ? overlap_acquired : acquired;
+            done = f ? overlap_fence : fence;
+            if (in_flight[f]) {
+                if ((r = vkWaitForFences(device, 1, &done, VK_TRUE, 10000000000ull))) return r;
+                if ((r = vkResetFences(device, 1, &done))) return r;
+                in_flight[f] = false;
+            }
+            waited = false;
+            r = vkAcquireNextImageKHR(device, swapchain, 50000000ull, acq, VK_NULL_HANDLE, &index);
+            if (r == VK_TIMEOUT || r == VK_NOT_READY) return 0; // Midpoint already presented; skip real blit on rare timeout
+            if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { swap_dirty = true; return 0; }
+            if ((r = vkResetCommandPool(device, pool, 0))) return r;
+            if ((r = vkBeginCommandBuffer(cmd, &bi))) return r;
+            barrier.image = images[index];
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            barrier.srcAccessMask = 0; barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+            if (dx || dy || dw != int(extent.width) || dh != int(extent.height)) {
+                VkClearColorValue black{}; vkCmdClearColorImage(cmd, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &barrier.subresourceRange);
+                barrier.oldLayout = barrier.newLayout; barrier.srcAccessMask = barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+            }
+
+            // Blit real frame into `index`
+            vkCmdBlitImage(cmd, real_src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &src, filter);
+            VkMemoryBarrier source_read{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; source_read.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; source_read.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &source_read, 0, nullptr, 0, nullptr);
+            barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = 0;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
         }
-    }
+    } else
 #endif
-	vkCmdBlitImage(cmd, real_src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &src, filter);
-    VkMemoryBarrier source_read{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; source_read.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; source_read.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &source_read, 0, nullptr, 0, nullptr);
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = 0;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
-        }
+    {
+        vkCmdBlitImage(cmd, real_src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &src, filter);
+        VkMemoryBarrier source_read{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; source_read.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; source_read.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &source_read, 0, nullptr, 0, nullptr);
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = 0;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
     }
+    
+
 #endif
     }
     if(stamp){vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,present_queries,f*2+1);present_stamped[f]=true;}
