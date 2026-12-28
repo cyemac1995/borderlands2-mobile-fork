@@ -1,4 +1,4 @@
-Borderlands 2 Mobile — Game Extraction & Shader Conversion Guide
+> Borderlands 2 Mobile — Game Extraction & Shader Conversion Guide
 
 Important: You must extract your game files and pre-translate the base shader pack on PC first. While 0.7.0-en_fork includes libdmsh_xlate.so for on-the-fly translation of occasional missing shaders (such as untranslated DLC shaders or rare effects), it translates shaders one-by-one when drawn—deleting shaders.xgspack without pre-built shaders will not batch-convert the game and will cause heavy stutter.
 
@@ -10,10 +10,8 @@ Dumping & Extraction Tools (External)
 • nxdumptool — Switch homebrew to dump your base game, update, and DLCs to .nsp or .xci.
 • Lockpick_RCM — Switch payload to dump your prod.keys.
 • hactool or nstool — PC command-line tools to decrypt and extract exefs and romfs from your .nsp / .xci dumps using prod.keys.
-
-Repository Tools (Included in This Repo)
 ```
-
+Repository Tools (Included in This Repo)
 Script / Tool	Purpose
 ```ini
 **dm/tools/patch_nso.py**
