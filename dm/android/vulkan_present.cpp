@@ -1095,7 +1095,11 @@ int present_body(VkImage source,VkFormat source_format,uint32_t width,uint32_t h
         }
     }
 #endif
-
+    }
+    if(stamp){vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,present_queries,f*2+1);present_stamped[f]=true;}
+    if(nrr::mode==NRR_MODE_CHECK)nrr::probe_record(cmd,f,source,source_format,width,height,bx,y,bw,h,nrr_rect{dx,dy,dw,dh},extent.width,extent.height,filter==VK_FILTER_LINEAR,swap_format,!turned && sharpened?rcas::image:VK_NULL_HANDLE,rcas::sharpness);
+    if((r=vkEndCommandBuffer(cmd)))return r;VkPipelineStageFlags stage=turned?VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT:VK_PIPELINE_STAGE_TRANSFER_BIT;VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.waitSemaphoreCount=waited?0:1;submit.pWaitSemaphores=&acq;submit.pWaitDstStageMask=&stage;submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;submit.signalSemaphoreCount=1;submit.pSignalSemaphores=&finished[index];
+    if((r=vkQueueSubmit(queue,1,&submit,done)))return r;in_flight[f]=true;VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};pi.waitSemaphoreCount=1;pi.pWaitSemaphores=&finished[index];pi.swapchainCount=1;pi.pSwapchains=&swapchain;pi.pImageIndices=&index;
 #ifdef DM_GAME_DOOM
     dm_aperf_present(active,frame_rate_vote);
 #endif
