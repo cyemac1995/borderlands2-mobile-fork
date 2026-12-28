@@ -769,40 +769,47 @@ final class Tl2Gear {
   static int bl2PendingFps = 60;
  static int bl2PendingZfg = 0;
 
- // ---- [BL2] Live 30 / 60 FPS Limit (takes effect immediately without restart)
+ // ---- [BL2] Live 30 / 40 / 60 FPS Limit (works on both 60 Hz and 120 Hz displays)
  static GearSettings.Section bl2FpsLimit() {
      return new GearSettings.Section() {
          RadioGroup r;
+         final int[] opts = {30, 40, 60};
          public void build(GearSettings g, LinearLayout box) {
-             bl2PendingFps = g.gamePrefs().getInt("fps_limit", 60) == 30 ? 30 : 60;
+             int saved = g.gamePrefs().getInt("fps_limit", 60);
+             bl2PendingFps = (saved == 30) ? 30 : (saved == 40) ? 40 : 60;
+             int idx = (bl2PendingFps == 30) ? 0 : (bl2PendingFps == 40) ? 1 : 2;
              g.heading(box, g.whenKey("gear_fps_limit", true));
-             r = g.radios(box, new String[] {"30", "60"}, bl2PendingFps == 30 ? 0 : 1, true);
+             r = g.radios(box, new String[] {"30", "40", "60"}, idx, true);
          }
          public void save(GearSettings g, SharedPreferences.Editor game, SharedPreferences.Editor pad) {
-             bl2PendingFps = GearSettings.picked(r) == 0 ? 30 : 60;
+             bl2PendingFps = opts[GearSettings.picked(r)];
              game.putInt("fps_limit", bl2PendingFps);
          }
          public void env(GearSettings g) throws ErrnoException {
-             int fps = g.gamePrefs().getInt("fps_limit", 60) == 30 ? 30 : 60;
+             int saved = g.gamePrefs().getInt("fps_limit", 60);
+             int fps = (saved == 30) ? 30 : (saved == 40) ? 40 : 60;
              int zfg = g.gamePrefs().getInt("zerofg_mode", 0);
-             Os.setenv("DM_PRESENT_MAX_HZ", String.valueOf(zfg == 1 ? 30 : fps), true);
+             int cap = (zfg == 1) ? 30 : (zfg == 2) ? 60 : (zfg == 3 || zfg == 4) ? 40 : fps;
+             Os.setenv("DM_PRESENT_MAX_HZ", String.valueOf(cap), true);
          }
      };
  }
 
- // ---- [BL2] ZeroFG Frame Generation (live toggle; DM_ZEROFG=0 off, 1 = 2x 30->60 FPS, 2 = 2x 60->120 FPS)
+ // ---- [BL2] ZeroFG Frame Generation (live toggle; 0=Off, 1=2x 30->60, 2=2x 60->120, 3=1.5x 40->60 [60Hz], 4=2x 40->80 [120Hz])
  static GearSettings.Section bl2ZeroFg() {
      return new GearSettings.Section() {
          RadioGroup r;
          public void build(GearSettings g, LinearLayout box) {
-             bl2PendingZfg = Math.max(0, Math.min(2, g.gamePrefs().getInt("zerofg_mode", 0)));
+             bl2PendingZfg = Math.max(0, Math.min(4, g.gamePrefs().getInt("zerofg_mode", 0)));
              g.heading(box, g.when("Frame Generation (ZeroFG)", true));
              r = g.radios(box, new String[] {
                  "Off (Native rendering)",
-                 "2x: 30 → 60 FPS (Recommended, low heat)",
-                 "2x: 60 → 120 FPS (Requires 120 Hz)"
+                 "2x: 30 → 60 FPS (Low heat)",
+                 "2x: 60 → 120 FPS (120 Hz display)",
+                 "1.5x: 40 → 60 FPS (60 Hz display — low input lag)",
+                 "2x: 40 → 80 FPS (120 Hz display — balanced)"
              }, bl2PendingZfg, false);
-             g.note(box, "Interpolates intermediate frames on a dedicated Vulkan 1.3 queue. 30 → 60 FPS locks base cadence to 30 FPS for smooth 60 FPS output with low heat.");
+             g.note(box, "1.5x (40 → 60 FPS) interpolates every 2nd frame to hit 60 Hz with lower input lag on 60 Hz screens; 2x (40 → 80 FPS) runs full 2x on 120 Hz screens.");
          }
          public void save(GearSettings g, SharedPreferences.Editor game, SharedPreferences.Editor pad) {
              bl2PendingZfg = GearSettings.picked(r);
@@ -812,13 +819,14 @@ final class Tl2Gear {
              }
          }
          public void env(GearSettings g) throws ErrnoException {
-             int m = g.gamePrefs().getInt("zerofg_mode", 0);
+             int m = Math.max(0, Math.min(4, g.gamePrefs().getInt("zerofg_mode", 0)));
              Os.setenv("DM_ZEROFG", String.valueOf(m), true);
              if (m == 1) Os.setenv("DM_PRESENT_MAX_HZ", "30", true);
+             else if (m == 2) Os.setenv("DM_PRESENT_MAX_HZ", "60", true);
+             else if (m == 3 || m == 4) Os.setenv("DM_PRESENT_MAX_HZ", "40", true);
          }
      };
  }
-
 
   // ---- [BL2] ZeroFG Input Latency Mode (2 = Smooth FIFO [default], 1 = Balanced MAILBOX, 0 = Ultra-Low Latency MAILBOX)
  static GearSettings.Section bl2ZeroFgLatency() {

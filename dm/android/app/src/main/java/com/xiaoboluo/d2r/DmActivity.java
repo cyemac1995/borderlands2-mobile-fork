@@ -813,9 +813,12 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
                 bl2CpuFromEnv = hasEnvKey(envFile, "DM_CPU_CORES");
                 int zfg = doomPrefs().getInt("zerofg_mode", 0);
                 int cpuMode = Math.max(0, Math.min(2, doomPrefs().getInt("bl2_cpu_cores_mode", 0)));
+                
                 try {
                     Os.setenv("DM_ZEROFG", String.valueOf(zfg), true);
                     if (zfg == 1) Os.setenv("DM_PRESENT_MAX_HZ", "30", true);
+                    else if (zfg == 2) Os.setenv("DM_PRESENT_MAX_HZ", "60", true);
+                    else if (zfg == 3 || zfg == 4) Os.setenv("DM_PRESENT_MAX_HZ", "40", true);
                     if (!bl2CpuFromEnv) {
                         Os.setenv("DM_CPU_CORES", cpuMode == 1 ? "big" : cpuMode == 2 ? "all" : "auto", true);
                     }
