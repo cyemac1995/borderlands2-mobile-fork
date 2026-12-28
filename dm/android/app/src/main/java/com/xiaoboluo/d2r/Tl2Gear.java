@@ -766,10 +766,51 @@ final class Tl2Gear {
                .putInt("tl2_mod", GearSettings.picked(mod));
         }
     }
-  static int bl2PendingFps = 60;
+   static int bl2PendingFps = 60;
  static int bl2PendingZfg = 0;
+ static RadioGroup bl2ZfgRadioGroup = null;
 
- // ---- [BL2] Live 30 / 40 / 60 FPS Limit (works on both 60 Hz and 120 Hz displays)
+ static boolean is120HzDisplay(android.content.Context ctx) {
+     try {
+         android.view.Display d = null;
+         if (android.os.Build.VERSION.SDK_INT >= 30) d = ctx.getDisplay();
+         if (d == null) {
+             android.view.WindowManager wm = (android.view.WindowManager) ctx.getSystemService(android.content.Context.WINDOW_SERVICE);
+             if (wm != null) d = wm.getDefaultDisplay();
+         }
+         if (d != null) return d.getRefreshRate() >= 90.0f;
+     } catch (Throwable ignored) {}
+     return false;
+ }
+
+ static boolean isZfgOptionAllowed(int fps, boolean hz120, int optionIdx) {
+     if (optionIdx == 0) return true; // Off is always selectable
+     if (fps == 30) return optionIdx == 1; // 2x: 30 -> 60 FPS (works on both 60 Hz & 120 Hz)
+     if (fps == 40) return hz120 ? (optionIdx == 4) : (optionIdx == 3); // 120 Hz -> 2x (40->80), 60 Hz -> 1.5x (40->60)
+     if (fps == 60) return hz120 && (optionIdx == 2); // 120 Hz -> 2x (60->120), 60 Hz -> Off only
+     return false;
+ }
+
+ static void updateZeroFgCompatibility(android.content.Context ctx) {
+     if (bl2ZfgRadioGroup == null) return;
+     boolean hz120 = is120HzDisplay(ctx);
+     int count = bl2ZfgRadioGroup.getChildCount();
+     int currentPick = GearSettings.picked(bl2ZfgRadioGroup);
+     boolean currentValid = isZfgOptionAllowed(bl2PendingFps, hz120, currentPick);
+
+     for (int i = 0; i < count; i++) {
+         android.view.View v = bl2ZfgRadioGroup.getChildAt(i);
+         boolean allowed = isZfgOptionAllowed(bl2PendingFps, hz120, i);
+         v.setEnabled(allowed);
+         v.setAlpha(allowed ? 1.0f : 0.4f);
+     }
+     if (!currentValid && count > 0) {
+         bl2ZfgRadioGroup.check(bl2ZfgRadioGroup.getChildAt(0).getId());
+         bl2PendingZfg = 0;
+     }
+ }
+
+ // ---- [BL2] Live 30 / 40 / 60 FPS Limit (updates ZeroFG compatibility live)
  static GearSettings.Section bl2FpsLimit() {
      return new GearSettings.Section() {
          RadioGroup r;
@@ -780,6 +821,13 @@ final class Tl2Gear {
              int idx = (bl2PendingFps == 30) ? 0 : (bl2PendingFps == 40) ? 1 : 2;
              g.heading(box, g.whenKey("gear_fps_limit", true));
              r = g.radios(box, new String[] {"30", "40", "60"}, idx, true);
+             r.setOnCheckedChangeListener((group, checkedId) -> {
+                 int picked = GearSettings.picked(group);
+                 if (picked >= 0 && picked < opts.length) {
+                     bl2PendingFps = opts[picked];
+                     updateZeroFgCompatibility(g.a);
+                 }
+             });
          }
          public void save(GearSettings g, SharedPreferences.Editor game, SharedPreferences.Editor pad) {
              bl2PendingFps = opts[GearSettings.picked(r)];
@@ -789,37 +837,49 @@ final class Tl2Gear {
              int saved = g.gamePrefs().getInt("fps_limit", 60);
              int fps = (saved == 30) ? 30 : (saved == 40) ? 40 : 60;
              int zfg = g.gamePrefs().getInt("zerofg_mode", 0);
+             if (!isZfgOptionAllowed(fps, is120HzDisplay(g.a), zfg)) zfg = 0;
              int cap = (zfg == 1) ? 30 : (zfg == 2) ? 60 : (zfg == 3 || zfg == 4) ? 40 : fps;
              Os.setenv("DM_PRESENT_MAX_HZ", String.valueOf(cap), true);
          }
      };
  }
 
- // ---- [BL2] ZeroFG Frame Generation (live toggle; 0=Off, 1=2x 30->60, 2=2x 60->120, 3=1.5x 40->60 [60Hz], 4=2x 40->80 [120Hz])
+ // ---- [BL2] ZeroFG Frame Generation (greyed out automatically when incompatible with FPS or Display Hz)
  static GearSettings.Section bl2ZeroFg() {
      return new GearSettings.Section() {
          RadioGroup r;
          public void build(GearSettings g, LinearLayout box) {
-             bl2PendingZfg = Math.max(0, Math.min(4, g.gamePrefs().getInt("zerofg_mode", 0)));
+             boolean hz120 = is120HzDisplay(g.a);
+             int savedZfg = Math.max(0, Math.min(4, g.gamePrefs().getInt("zerofg_mode", 0)));
+             if (!isZfgOptionAllowed(bl2PendingFps, hz120, savedZfg)) savedZfg = 0;
+             bl2PendingZfg = savedZfg;
+
              g.heading(box, g.when("Frame Generation (ZeroFG)", true));
              r = g.radios(box, new String[] {
                  "Off (Native rendering)",
-                 "2x: 30 → 60 FPS (Low heat)",
+                 "2x: 30 → 60 FPS (60 Hz / 120 Hz)",
                  "2x: 60 → 120 FPS (120 Hz display)",
-                 "1.5x: 40 → 60 FPS (60 Hz display — low input lag)",
-                 "2x: 40 → 80 FPS (120 Hz display — balanced)"
+                 "1.5x: 40 → 60 FPS (60 Hz display)",
+                 "2x: 40 → 80 FPS (120 Hz display)"
              }, bl2PendingZfg, false);
-             g.note(box, "1.5x (40 → 60 FPS) interpolates every 2nd frame to hit 60 Hz with lower input lag on 60 Hz screens; 2x (40 → 80 FPS) runs full 2x on 120 Hz screens.");
+             bl2ZfgRadioGroup = r;
+             updateZeroFgCompatibility(g.a);
+
+             g.note(box, "Detected display: " + (hz120 ? "120 Hz" : "60 Hz") + ". Incompatible ZeroFG modes are greyed out automatically for the selected FPS and screen refresh rate.");
          }
          public void save(GearSettings g, SharedPreferences.Editor game, SharedPreferences.Editor pad) {
              bl2PendingZfg = GearSettings.picked(r);
+             if (!isZfgOptionAllowed(bl2PendingFps, is120HzDisplay(g.a), bl2PendingZfg)) bl2PendingZfg = 0;
              game.putInt("zerofg_mode", bl2PendingZfg);
              if (g.a instanceof DmActivity && ((DmActivity) g.a).libraryLoaded()) {
                  DmActivity.nativeSetLiveFpsZeroFg(bl2PendingFps, bl2PendingZfg);
              }
          }
          public void env(GearSettings g) throws ErrnoException {
+             int savedFps = g.gamePrefs().getInt("fps_limit", 60);
+             int fps = (savedFps == 30) ? 30 : (savedFps == 40) ? 40 : 60;
              int m = Math.max(0, Math.min(4, g.gamePrefs().getInt("zerofg_mode", 0)));
+             if (!isZfgOptionAllowed(fps, is120HzDisplay(g.a), m)) m = 0;
              Os.setenv("DM_ZEROFG", String.valueOf(m), true);
              if (m == 1) Os.setenv("DM_PRESENT_MAX_HZ", "30", true);
              else if (m == 2) Os.setenv("DM_PRESENT_MAX_HZ", "60", true);
@@ -827,6 +887,7 @@ final class Tl2Gear {
          }
      };
  }
+
 
   // ---- [BL2] ZeroFG Input Latency Mode (2 = Smooth FIFO [default], 1 = Balanced MAILBOX, 0 = Ultra-Low Latency MAILBOX)
  static GearSettings.Section bl2ZeroFgLatency() {
