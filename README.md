@@ -8,7 +8,7 @@ the game: this repository contains no game content, no keys and no APKs built fr
 > **This repository is the `0.7.0-en_fork` of [`biigdrong/borderlands2-mobile`](https://github.com/biigdrong/borderlands2-mobile).**
 > It adds **full English localization**, **ZeroFG temporal frame generation (`1.5x` / `2x`)**, **on-device NativeAOT live shader translation**, **1:1 direct camera aiming with FOV-scaled ADS**, **live immediate runtime settings**, and **Android 17 / HyperOS custom Turnip driver support**.
 >
-> The framework, tools and most of the host code are shared with [Divinity: Original Sin 2 Mobile](https://github.com/Desm0nt/divinity-original-sin-2-port), and that project's original documentation is kept here as [README-DOS2.md](README-DOS2.md) for reference.
+> The framework, tools and most of the host code are shared with [Divinity: Original Sin 2 Mobile](https://github.com/Desm0nt/divinity-original-sin-2-port)
 
 Status: **playable end to end at a locked 60 FPS (or up to 120 FPS with ZeroFG)**, with a clean picture, low power draw and mobile FPS touch controls built for a phone. Tested on **Xiaomi 15 (Snapdragon 8 Elite / Adreno 830)**. Other Adreno GPUs might work.
 
@@ -34,8 +34,8 @@ aspect.
 
 | | |
 |---|---|
-| ![Borderlands 2 title screen running on Android](docs/images/bl2/bl2-title.jpg) | ![Touch pad over the title screen](docs/images/bl2/bl2-touch-title.jpg) |
-| ![Character select, wide view](docs/images/bl2/bl2-character-select-a.jpg) | ![Character select, canyon view](docs/images/bl2/bl2-character-select-b.jpg) |
+| ![Borderlands 2 title screen running on Android](docs/images/bl2/titlescreen.jpg) | ![Touch pad over the title screen](docs/images/bl2/mainmenu.jpg) |
+| ![First Person](docs/images/bl2/firstperson1.jpg) | ![First Person 2](docs/images/bl2/firstperson2.jpg) |
 
 
 ---
@@ -64,10 +64,8 @@ aspect.
 | [CHANGELOG.md](ChangelogBL2Fork.md) | Complete file-by-file technical changelog of everything added and fixed in `0.7.0-en_fork` |
 | [README-BL2.md](README.md) | Build and run: data layout on the phone, `dm/env` switches, APK build, shader bundles |
 | [READ-BL2FORK.MD](ReadmeBL2Fork.md) | 
-| [docs/BL2-PORT-STATUS.md](docs/BL2-PORT-STATUS.md) | What works, what is still open (HD textures, per-device validation) |
 | [docs/BL2-CHEATS.md](docs/BL2-CHEATS.md) | The `cheat.req` console and the AI-teammate hooks |
-| [docs/BL2-NPU-AI-TEAMMATE.md](docs/BL2-NPU-AI-TEAMMATE.md) | Design discussion: an NPU-driven AI teammate that does not reuse the game's AI |
-| [Discussion #22](https://github.com/biigdrong/borderlands2-mobile/discussions/22) | AI / NPU teammate — open questions and alternative approaches |
+
 
 ---
 
