@@ -59,11 +59,13 @@ powershell -File tools\setup_bl2.ps1 -Exefs C:\dump\exefs -OutDir C:\phone-dm -S
 Step 3: Decode Oodle-Compressed .xxx Packages
 
 Borderlands 2 stores its Unreal Engine 3 packages with Oodle compression, which must be unpacked once using the game's own decoder:
+
 1. Build the Oodle job list on PC:
 ```ini
 python tools/bl2_oodle_job.py build work/bl2/oodle/job C:/dump/romfs/WillowGame/CookedSwitch/*.xxx
 ```
 (Include decoded aoc .xxx packages here too if you want DLC shaders pre-translated.)
+
 2. Run the decoder once on the phone:
 
 Copy work/bl2/oodle/job to your phone, add DM_OODLE_JOB=/sdcard/Download/Borderlands2Mobile/job to dm/env, and launch the app once. The game will decode the packages into job.out and exit automatically. (Remove DM_OODLE_JOB from dm/env afterward.)
