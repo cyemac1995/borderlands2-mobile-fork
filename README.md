@@ -1,5 +1,3 @@
-Here is a complete, copy-pasteable README.md written in the exact same clean, direct style as your original front page—upgraded to reflect everything in your 0.7.0-en_fork release, including the verified dm/env config, live runtime settings, ZeroFG frame generation, NativeAOT live shader translation, mobile FPS controls, and a link to CHANGELOG.md.
-markdown
 # Borderlands 2 (Switch) on Android — English & ZeroFG Fork (`0.7.0-en_fork`)
 
 A native Android port of **Borderlands 2** for Nintendo Switch, built on the DM NVN HLE
@@ -31,7 +29,7 @@ Status: **playable end to end at a locked 60 FPS (or up to 120 FPS with ZeroFG)*
 
 ## Screenshots
 
-Captured on the phone (realme RMX8899, Snapdragon SM8845, Adreno 829) at the screen's native
+Captured on the phone (Xiaomi 15, SD 8 Elite, Adreno 830) at the screen's native
 aspect.
 
 | | |
@@ -115,29 +113,49 @@ Tap the Gear icon (⚙) on screen to open the Pause Menu:
 Verified Default dm/env Configuration
 
 On first launch, the APK automatically extracts its verified assets/dm/env file to Download/Borderlands2Mobile/dm/env:
-ini
 DM_SF_SERVE=hid
+
 DM_ROMFS_OVERLAY=/sdcard/Download/Borderlands2Mobile/patch-cn
+
 DM_AOC_OWNED=1
+
 DM_BL2_WIDE_PRESENT=0
+
 DM_GYRO=0
+
 DM_NB_PIPE=1
+
 DM_GFX_DRAW_FAST=1
+
 DM_GFX_ASYNC_PIPELINES=2
+
 DM_GFX_UBO_DYNAMIC=1
+
 DM_GFX_DYN_STATE=2
+
 DM_GFX_SAMPLES_TS=0
+
 DM_GFX_MID_CHUNK_US=2000
+
 DM_LOG=0
+
 DM_TOUCH_LOG=0
+
 DM_GFX_CLEAR_FOLD=1
+
 DM_GFX_NOLOAD=1
+
 DM_ADPF_POWER_EFF=1
+
 DM_ADPF_BOOST=0
+
 DM_GFX_PRESENT_THREAD=1
+
 DM_NVN_ACQ_NOW=0
+
+
 DM_ADPF_TARGET_MS=16.67
-Gamitin ang code nang may pag-iingat.
+
 (Note: Legacy keys like DM_PRESENT_MAX_HZ, DM_ZEROFG, DM_GFX_SLOTS, and DM_SWIPE_SMOOTH are automatically stripped from dm/env at startup so the in-app live sliders control them. Manual overrides such as DM_CPU_CORES, DM_GFX_PIPE_LIMIT, or DM_ANOMALY_LOG take priority over UI toggles when present.)
 
 What it is
@@ -146,16 +164,20 @@ What it is
 Switch and Android phones share the AArch64 instruction set; an offline rewriter
 (dm/tools/patch_nso.py) changes only the instructions that cannot run unchanged on Linux
 into calls to the host.
+
 • An HLE host for the Horizon OS services the game uses, and an NVN → Vulkan recorder
 tuned for Adreno. The game's shaders are translated to SPIR-V offline on your PC or live on-device via libdmsh_xlate.so.
+
 • A phone port with touch control, widescreen presentation at the screen's own aspect, and
 the shared settings of the other DM ports (DOOM, Diablo III, Torchlight II, DOS2).
 
 What it is not
 
 • An emulator, cloud gaming or streaming.
+
 • A source of game content. Dump the game from a Switch you own and convert it on your
 PC. Do not commit or share the dump, the generated *.xgs shaders, or APKs built from it.
+
 • Affiliated with Gearbox Software, 2K or Nintendo.
 
 Upstream
