@@ -1254,16 +1254,20 @@ static _Atomic int g_live_fps = 0;
 
 int dm_fps_setting(void) {
     int f = atomic_load(&g_live_fps);
-    if (f == 30 || f == 60) return f;
+    if (f == 30 || f == 40 || f == 60) return f;
     const char *z = getenv("DM_ZEROFG");
-    if (z && atoi(z) == 1) return 30;
+    int zm = z ? atoi(z) : 0;
+    if (zm == 1) return 30;
+    if (zm == 3 || zm == 4) return 40;
     const char *e = getenv("DM_PRESENT_MAX_HZ");
-    return (e && atoi(e) == 30) ? 30 : 60;
+    int cap = e ? atoi(e) : 60;
+    return (cap == 30) ? 30 : (cap == 40) ? 40 : 60;
 }
 
 JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeSetLiveFpsZeroFg(JNIEnv *env, jclass cls, jint fps, jint zfg) {
     (void)env; (void)cls;
-    int eff_fps = (zfg == 1) ? 30 : (zfg == 2 ? 60 : (fps == 30 ? 30 : 60));
+    int base_fps = (fps == 30) ? 30 : (fps == 40) ? 40 : 60;
+    int eff_fps = (zfg == 1) ? 30 : (zfg == 2) ? 60 : (zfg == 3 || zfg == 4) ? 40 : base_fps;
     atomic_store(&g_live_fps, eff_fps);
     char b_fps[16], b_zfg[16];
     snprintf(b_fps, sizeof b_fps, "%d", eff_fps);

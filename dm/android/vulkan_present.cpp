@@ -764,8 +764,8 @@ bool enabled() {
     }
     if (mode < 0) {
         const char *e = getenv("DM_ZEROFG");
-        mode = (e && *e) ? std::max(0, std::min(2, atoi(e))) : 0;
-        if (mode > 0) __android_log_print(ANDROID_LOG_INFO, "dm-vulkan", "[zerofg] enabled mode=%d (2x temporal interpolation)", mode);
+        mode = (e && *e) ? std::max(0, std::min(4, atoi(e))) : 0;
+        if (mode > 0) __android_log_print(ANDROID_LOG_INFO, "dm-vulkan", "[zerofg] enabled mode=%d", mode);
     }
     return mode > 0;
 }
@@ -1000,7 +1000,13 @@ int present_body(VkImage source,VkFormat source_format,uint32_t width,uint32_t h
 #ifdef DM_ZEROFG
     uint32_t z_w = fsr ? uint32_t(dw) : uint32_t(bw);
     uint32_t z_h = fsr ? uint32_t(dh) : uint32_t(h);
-    if (zfg::enabled() && zfg::generate_midpoint(cmd, real_src, real_fmt, z_w, z_h, fsr ? 0 : bx, fsr ? 0 : y)) {
+    static uint64_t zfg_step = 0;
+    bool zfg_run = zfg::enabled();
+    if (zfg_run && zfg::mode == 3) {
+        // 1.5x (40 -> 60 FPS for 60 Hz): odd real frames present directly (0 hold-back), even real frames interpolate 1 midpoint = 3 outputs per 2 real frames
+        zfg_run = ((zfg_step++ & 1) == 0);
+    }
+    if (zfg_run && zfg::generate_midpoint(cmd, real_src, real_fmt, z_w, z_h, fsr ? 0 : bx, fsr ? 0 : y)) {
         // 1. Blit & present synthesized midpoint frame (phase = 0.5) using slot 0 — NO CPU fence wait!
         VkImageBlit zsrc = src;
         zsrc.srcOffsets[0] = {0, 0, 0};
@@ -1024,10 +1030,12 @@ int present_body(VkImage source,VkFormat source_format,uint32_t width,uint32_t h
         zpi.swapchainCount = 1; zpi.pSwapchains = &swapchain; zpi.pImageIndices = &index;
         vkQueuePresentKHR(queue, &zpi);
 
-        // Pace real frame half a period after midpoint so SurfaceFlinger doesn't queue both frames into a latency well
+        // Pace real frame after midpoint so SurfaceFlinger doesn't queue both frames into a latency well
         if (pt_on_thread) {
-            double per = dm_present_period();
-            long half_ns = (per > 0.005 && per < 0.05) ? long(per * 0.48e9) : (zfg::mode == 2 ? 7800000L : 15800000L);
+            long half_ns = (zfg::mode == 3) ? 16200000L   // 1.5x 40->60 FPS (60 Hz slot = 16.67 ms)
+                         : (zfg::mode == 4) ? 12200000L   // 2x 40->80 FPS (12.5 ms)
+                         : (zfg::mode == 2) ?  7800000L   // 2x 60->120 FPS (8.33 ms)
+                                            : 15800000L;  // 2x 30->60 FPS (16.67 ms)
             struct timespec half_ts = {0, half_ns};
             nanosleep(&half_ts, nullptr);
         }
@@ -1487,9 +1495,9 @@ static void nrubwc_swapchain_report(VkDevice device,const std::vector<VkImage> &
 }
 extern "C" void dm_android_vk_set_zerofg(int mode) {
 #ifdef DM_ZEROFG
-    int m = std::max(0, std::min(2, mode));
+    int m = std::max(0, std::min(4, mode));
     zfg::live_mode.store(m, std::memory_order_release);
-    swap_dirty = true; // Recreates swapchain with 4 images when ON, or 2-3 when OFF
+    swap_dirty = true; // Recreates swapchain with 3 images when ON, or 2-3 when OFF
 #else
     (void)mode;
 #endif
