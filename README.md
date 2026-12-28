@@ -36,9 +36,7 @@ aspect.
 |---|---|
 | ![Borderlands 2 title screen running on Android](docs/images/bl2/bl2-title.jpg) | ![Touch pad over the title screen](docs/images/bl2/bl2-touch-title.jpg) |
 | ![Character select, wide view](docs/images/bl2/bl2-character-select-a.jpg) | ![Character select, canyon view](docs/images/bl2/bl2-character-select-b.jpg) |
-| ![First-person gameplay, 60 FPS](docs/images/bl2/bl2-gameplay-01.jpg) | ![First-person gameplay, 61 FPS](docs/images/bl2/bl2-gameplay-02.jpg) |
-| ![Weapon reload prompt in-game](docs/images/bl2/bl2-gameplay-03.jpg) | ![Sanctuary interior with the touch pad](docs/images/bl2/bl2-sanctuary.jpg) |
-| ![Full button mapping over the game](docs/images/bl2/bl2-button-map.jpg) | ![Widescreen main menu with the touch pad](docs/images/bl2/bl2-widescreen.jpg) |
+
 
 ---
 
