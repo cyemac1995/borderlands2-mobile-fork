@@ -117,55 +117,37 @@ Tap the Gear icon (⚙) on screen to open the Pause Menu:
 	• CPU Cores (Pause Menu → CPU cores): Switch live between Auto, Big (pins threads to performance/prime cores), and All.
 	• Performance Bug Detection (Pause Menu → Performance bug detection): Records only errors, frame spikes, thermal throttling, and driver issues to Download/Borderlands2Mobile/logs/anomaly.log (4 MB cap).
 
-Verified Default dm/env Configuration
+## Verified Default `dm/env` Configuration
 
-On first launch, the APK automatically extracts its verified assets/dm/env file to Download/Borderlands2Mobile/dm/env:
+On first launch, the app automatically seeds `Download/Borderlands2Mobile/dm/env` with this verified configuration. If you edit or replace your `dm/env` file, copy and paste the exact block below:
 
-> DM_SF_SERVE=hid
-> 
-> DM_ROMFS_OVERLAY=/sdcard/Download/Borderlands2Mobile/patch-cn
-> 
-> DM_AOC_OWNED=1
-> 
-> DM_BL2_WIDE_PRESENT=0
-> 
-> DM_GYRO=0
-> 
-> DM_NB_PIPE=1
-> 
-> DM_GFX_DRAW_FAST=1
-> 
-> DM_GFX_ASYNC_PIPELINES=2
-> 
-> DM_GFX_UBO_DYNAMIC=1
-> 
-> DM_GFX_DYN_STATE=2
-> 
-> DM_GFX_SAMPLES_TS=0
->
-> DM_GFX_MID_CHUNK_US=2000
-> DM_LOG=0
-> 
-> DM_TOUCH_LOG=0
-> 
-> DM_GFX_CLEAR_FOLD=1
-> 
-> DM_GFX_NOLOAD=1
-> 
-> DM_ADPF_POWER_EFF=1
-> 
-> DM_ADPF_BOOST=0
-> 
-> DM_GFX_PRESENT_THREAD=1
-> 
-> DM_NVN_ACQ_NOW=0
-> 
-> DM_ADPF_TARGET_MS=16.67
+```ini
+DM_SF_SERVE=hid
+DM_ROMFS_OVERLAY=/sdcard/Download/Borderlands2Mobile/patch-cn
+DM_AOC_OWNED=1
+DM_BL2_WIDE_PRESENT=0
+DM_GYRO=0
+DM_NB_PIPE=1
+DM_GFX_DRAW_FAST=1
+DM_GFX_ASYNC_PIPELINES=2
+DM_GFX_UBO_DYNAMIC=1
+DM_GFX_DYN_STATE=2
+DM_GFX_SAMPLES_TS=0
+DM_GFX_MID_CHUNK_US=2000
+DM_LOG=0
+DM_TOUCH_LOG=0
+DM_GFX_CLEAR_FOLD=1
+DM_GFX_NOLOAD=1
+DM_ADPF_POWER_EFF=1
+DM_ADPF_BOOST=0
+DM_GFX_PRESENT_THREAD=1
+DM_NVN_ACQ_NOW=0
+DM_ADPF_TARGET_MS=16.67
 
 (Note: Legacy keys like DM_PRESENT_MAX_HZ, DM_ZEROFG, DM_GFX_SLOTS, and DM_SWIPE_SMOOTH are automatically stripped from dm/env at startup so the in-app live sliders control them. Manual overrides such as DM_CPU_CORES, DM_GFX_PIPE_LIMIT, or DM_ANOMALY_LOG take priority over UI toggles when present.)
-
-What it is
-
+```
+## What it is
+```ini
 • The original game code executing natively on the phone — no emulated CPU, no JIT.
 Switch and Android phones share the AArch64 instruction set; an offline rewriter
 (dm/tools/patch_nso.py) changes only the instructions that cannot run unchanged on Linux
@@ -176,18 +158,33 @@ tuned for Adreno. The game's shaders are translated to SPIR-V offline on your PC
 
 • A phone port with touch control, widescreen presentation at the screen's own aspect, and
 the shared settings of the other DM ports (DOOM, Diablo III, Torchlight II, DOS2).
-
+```
 What it is not
-
+```ini
 • An emulator, cloud gaming or streaming.
 
 • A source of game content. Dump the game from a Switch you own and convert it on your
 PC. Do not commit or share the dump, the generated *.xgs shaders, or APKs built from it.
 
 • Affiliated with Gearbox Software, 2K or Nintendo.
-
-Upstream
+```
+##Upstream
 
 This repository (cyemac1995/borderlands2-mobile-fork) is a fork of biigdrong/borderlands2-mobile (https://github.com/biigdrong/borderlands2-mobile), which is built on Desm0nt/divinity-original-sin-2-port with DM_GAME=bl2. Framework-level documentation (install flow, driver packaging, dependency list) still lives in those projects and is mirrored under docs/upstream and README-DOS2.md.
 
+## Credits & Acknowledgements
+
+This fork builds upon the work of several open-source projects and developers:
+
+* **[ZeroFGLabs / ZeroFG](https://github.com/ZeroFGLabs/ZeroFG)** (`Apache-2.0 OR GPL-2.0-or-later`) — Mobile-focused Vulkan temporal frame generation engine integrated into `vulkan_present.cpp` for `1.5x` and `2x` frame interpolation (`30→60`, `40→60`, `40→80`, and `60→120 FPS`).
+* **[biigdrong / borderlands2-mobile](https://github.com)** — Upstream *Borderlands 2* Switch-to-Android port, NVN-to-Vulkan translation pipeline, shader patches, and `WillowCheatManager` probe.
+* **[Desm0nt / divinity-original-sin-2-port](https://github.com)** (`GPL-3.0-or-later`) — Upstream DM NVN HLE framework, `nn::` Horizon OS service implementations, RomFS indexing, and Android frontend architecture.
+* **d2r-mobile** by **jhaizhou** (`MIT`) — Base native AArch64 NSO rewriter, HLE host, and Android application foundation (`com.xiaoboluo.d2r`).
+* **[libadrenotools](https://github.com)** by **Billy Laws** (`BSD-2-Clause`) & **[libadrenotoolsCy](https://github.com)** — Custom Adreno Vulkan driver loader and Android 17 / HyperOS namespace hooks.
+* **[Ryujinx](https://github.com)** (`MIT`) — `Ryujinx.Graphics.Shader` Maxwell-to-SPIR-V shader compiler powering `libdmsh_xlate.so`.
+* **nxnative** & **nx2android** by **seedds** (`MIT`) — Switch SVC/threading HLE, ADPF integration, and on-screen controller layout framework.
+* **AMD FidelityFX FSR 1** (`MIT`) — EASU spatial upscaling and RCAS sharpening passes.
+* **Mesa Turnip** (`MIT`) — Open-source Adreno Vulkan drivers supported via `adrenotools`.
+
+*Borderlands 2* is a trademark of Gearbox Software and 2K. *Nintendo Switch* and *NVN* are trademarks of Nintendo. This is an unofficial, non-commercial fan project with no affiliation to Gearbox Software, 2K, or Nintendo.
 
