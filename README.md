@@ -126,25 +126,44 @@ Verified Default dm/env Configuration
 On first launch, the APK automatically extracts its verified assets/dm/env file to Download/Borderlands2Mobile/dm/env:
 
 > DM_SF_SERVE=hid
+> 
 > DM_ROMFS_OVERLAY=/sdcard/Download/Borderlands2Mobile/patch-cn
+> 
 > DM_AOC_OWNED=1
+> 
 > DM_BL2_WIDE_PRESENT=0
+> 
 > DM_GYRO=0
+> 
 > DM_NB_PIPE=1
+> 
 > DM_GFX_DRAW_FAST=1
+> 
 > DM_GFX_ASYNC_PIPELINES=2
+> 
 > DM_GFX_UBO_DYNAMIC=1
+> 
 > DM_GFX_DYN_STATE=2
+> 
 > DM_GFX_SAMPLES_TS=0
+>
 > DM_GFX_MID_CHUNK_US=2000
 > DM_LOG=0
+> 
 > DM_TOUCH_LOG=0
+> 
 > DM_GFX_CLEAR_FOLD=1
+> 
 > DM_GFX_NOLOAD=1
+> 
 > DM_ADPF_POWER_EFF=1
+> 
 > DM_ADPF_BOOST=0
+> 
 > DM_GFX_PRESENT_THREAD=1
+> 
 > DM_NVN_ACQ_NOW=0
+> 
 > DM_ADPF_TARGET_MS=16.67
 
 (Note: Legacy keys like DM_PRESENT_MAX_HZ, DM_ZEROFG, DM_GFX_SLOTS, and DM_SWIPE_SMOOTH are automatically stripped from dm/env at startup so the in-app live sliders control them. Manual overrides such as DM_CPU_CORES, DM_GFX_PIPE_LIMIT, or DM_ANOMALY_LOG take priority over UI toggles when present.)
