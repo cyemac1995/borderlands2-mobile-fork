@@ -420,7 +420,7 @@ void cleanup_initialization(){
 // Frame-rate vote: without a vote from the app, Android (MIUI) runs this surface at 60 Hz although the panel and the system
 // setting allow 120. A 120 Hz vote keeps the 60 fps present pacing (nvn_pace_hz), but a frame that misses 16.7 ms stays on
 // screen for 25 ms instead of 33.3. Marker gfx-frame-rate = N (Hz; 0 = no vote).
-float frame_rate_vote=120;
+float frame_rate_vote=0;
 // 按游戏输出尺寸出图：窗口缓冲设成游戏输出的尺寸（2000×900），由显示硬件放大到屏幕，呈现端只做 1:1 拷贝，不再每帧清屏、
 // 用 GPU 按最近邻放大到 2712×1220。分辨率不变，最后一步放大从 GPU 移到显示控制器（滤波也更平滑）。标记 gfx-present-native = 0 关。
 // Present at the game's output size: the window's buffers take the game's output size (2000x900) and the display hardware
@@ -1032,7 +1032,7 @@ int present_body(VkImage source,VkFormat source_format,uint32_t width,uint32_t h
 
         // Pace real frame after midpoint so SurfaceFlinger doesn't queue both frames into a latency well
         if (pt_on_thread) {
-            long half_ns = (zfg::mode == 3) ? 16200000L   // 1.5x 40->60 FPS (60 Hz slot = 16.67 ms)
+            long half_ns = (zfg::mode == 3) ?  8300000L   // 1.5x 40->60 FPS (aligns 3 frames to 0 / 16.7 / 33.3 ms on 60 Hz)
                          : (zfg::mode == 4) ? 12200000L   // 2x 40->80 FPS (12.5 ms)
                          : (zfg::mode == 2) ?  7800000L   // 2x 60->120 FPS (8.33 ms)
                                             : 15800000L;  // 2x 30->60 FPS (16.67 ms)
@@ -1292,7 +1292,7 @@ extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t byte
     auto fail=[&](const char *what,VkResult r)->int{if(error&&bytes)snprintf(error,bytes,"%s: VkResult %d",what,int(r));if(!ready)cleanup_initialization();return int(r?r:VK_ERROR_INITIALIZATION_FAILED);};
     if(ready||!path||!*path)return fail("Initialization requires an external shader directory and an uninitialized renderer",VK_ERROR_INITIALIZATION_FAILED);
     // 每次初始化从缺省的 120 Hz 重新读标记。 | Each initialization starts again from the 120 Hz default before the marker.
-    frame_rate_vote=120;
+    frame_rate_vote=0;
     {const char *e=getenv("DM_NR_PRESENT");nrp::mode=e && *e?nrp_clamp_mode(atol(e)):0;   // [DOS2] NR-11 (the engine reads the same switch)
      if(nrp::mode)__android_log_print(ANDROID_LOG_INFO,"dm-vulkan","[nr] DM_NR_PRESENT=%d: %s",nrp::mode,nrp::on()?"swapchain images are colour attachments; the engine may render the last passes into them":"count only (the presenter answers questions, changes nothing)");}
     #ifdef DM_ZEROFG
