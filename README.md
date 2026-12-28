@@ -63,8 +63,9 @@ aspect.
 
 | Document | Contents |
 | --- | --- |
-| [CHANGELOG.md](CHANGELOG.md) | Complete file-by-file technical changelog of everything added and fixed in `0.7.0-en_fork` |
-| [README-BL2.md](README-BL2.md) | Build and run: data layout on the phone, `dm/env` switches, APK build, shader bundles |
+| [CHANGELOG.md](ChangelogBL2Fork.md) | Complete file-by-file technical changelog of everything added and fixed in `0.7.0-en_fork` |
+| [README-BL2.md](README.md) | Build and run: data layout on the phone, `dm/env` switches, APK build, shader bundles |
+| [READ-BL2FORK.MD](ReadmeBL2Fork.md) | 
 | [docs/BL2-PORT-STATUS.md](docs/BL2-PORT-STATUS.md) | What works, what is still open (HD textures, per-device validation) |
 | [docs/BL2-CHEATS.md](docs/BL2-CHEATS.md) | The `cheat.req` console and the AI-teammate hooks |
 | [docs/BL2-NPU-AI-TEAMMATE.md](docs/BL2-NPU-AI-TEAMMATE.md) | Design discussion: an NPU-driven AI teammate that does not reuse the game's AI |
@@ -91,21 +92,31 @@ Gamitin ang code nang may pag-iingat.
 Player Guide: Fork Settings & Controls
 
 Tap the Gear icon (⚙) on screen to open the Pause Menu:
+
 • Frame Rate Limit & Frame Generation (ZeroFG) (Settings — applies immediately):
+
 	• 30 FPS + ZeroFG 2x (30 → 60 FPS): Works on 60 Hz & 120 Hz screens; best battery life and thermals.
 	• 40 FPS + ZeroFG 1.5x (40 → 60 FPS): Works on 60 Hz & 120 Hz screens; smoother response than 30 FPS.
 	• 40 FPS + ZeroFG 2x (40 → 80 FPS): 120 Hz screens only.
 	• 60 FPS + ZeroFG 2x (60 → 120 FPS): 120 Hz screens only.
+	
 • ZeroFG Input Latency (Settings — applies immediately):
+
 	• 0: Ultra-Low Latency (MAILBOX + 1-slot) / 1: Balanced (MAILBOX + 2-slot) — Uses MAILBOX during 3D gameplay to cut input lag while keeping menus in FIFO.
 	• 2: Smooth Pacing (FIFO — Default) — Strict VSync pacing for tear-free frame delivery.
+	
 • Pipeline Cache Limit (Settings — applies immediately):
+
 	• Scales from 8,192 (4 GB RAM) up to 131,072 (12 GB+ RAM — Default) to prevent shader eviction stutters during heavy combat.
+	
 • Mobile FPS Touch Controls (Pause Menu → Controls):
+
 	• 1-Tap Auto-ADS Fire: Holding ZR automatically engages ZL (ADS) with a 145 ms zoom-in fire delay from hip-fire.
 	• 1:1 Direct Touch Aiming & Smoothing (0%–50%): Direct WillowPlayerController rotation with automatic FOV sensitivity scaling across sights and sniper scopes (0% smoothing = raw 1:1).
 	• Hands-Free Sprint Lock & Hide Idle Left Stick: Drag up onto the pop-up SPRINT badge above the floating left stick and release to lock auto-sprint (LOCKED).
+	
 • Top HUD Telemetry Bar & Pause Menu Toggles (Applies immediately):
+
 	• HUD Telemetry (Settings → FPS Counter): Choose Top Left / Middle / Right alignment and toggle Real FPS vs. Fake / FG FPS, Frame Time (ms), GPU (G0.00), CPU (C0.00), Battery Watts (W), Battery %, and Temperature (°C).
 	• CPU Cores (Pause Menu → CPU cores): Switch live between Auto, Big (pins threads to performance/prime cores), and All.
 	• Performance Bug Detection (Pause Menu → Performance bug detection): Records only errors, frame spikes, thermal throttling, and driver issues to Download/Borderlands2Mobile/logs/anomaly.log (4 MB cap).
@@ -113,47 +124,27 @@ Tap the Gear icon (⚙) on screen to open the Pause Menu:
 Verified Default dm/env Configuration
 
 On first launch, the APK automatically extracts its verified assets/dm/env file to Download/Borderlands2Mobile/dm/env:
+
 DM_SF_SERVE=hid
-
 DM_ROMFS_OVERLAY=/sdcard/Download/Borderlands2Mobile/patch-cn
-
 DM_AOC_OWNED=1
-
 DM_BL2_WIDE_PRESENT=0
-
 DM_GYRO=0
-
 DM_NB_PIPE=1
-
 DM_GFX_DRAW_FAST=1
-
 DM_GFX_ASYNC_PIPELINES=2
-
 DM_GFX_UBO_DYNAMIC=1
-
 DM_GFX_DYN_STATE=2
-
 DM_GFX_SAMPLES_TS=0
-
 DM_GFX_MID_CHUNK_US=2000
-
 DM_LOG=0
-
 DM_TOUCH_LOG=0
-
 DM_GFX_CLEAR_FOLD=1
-
 DM_GFX_NOLOAD=1
-
 DM_ADPF_POWER_EFF=1
-
 DM_ADPF_BOOST=0
-
 DM_GFX_PRESENT_THREAD=1
-
 DM_NVN_ACQ_NOW=0
-
-
 DM_ADPF_TARGET_MS=16.67
 
 (Note: Legacy keys like DM_PRESENT_MAX_HZ, DM_ZEROFG, DM_GFX_SLOTS, and DM_SWIPE_SMOOTH are automatically stripped from dm/env at startup so the in-app live sliders control them. Manual overrides such as DM_CPU_CORES, DM_GFX_PIPE_LIMIT, or DM_ANOMALY_LOG take priority over UI toggles when present.)
