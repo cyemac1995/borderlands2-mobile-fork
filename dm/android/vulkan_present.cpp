@@ -838,7 +838,7 @@ bool ensure(uint32_t width, uint32_t height, VkFormat raw_f) {
     __android_log_print(ANDROID_LOG_INFO, "dm-vulkan", "[zerofg] ready %ux%u fmt=%d", w, h, int(fmt));
     return true;
 }
-bool generate_midpoint(VkCommandBuffer cmd, VkImage src, VkFormat f, uint32_t width, uint32_t height, int32_t src_x = 0, int32_t src_y = 0) {
+bool generate_midpoint(VkCommandBuffer cmd, VkImage src, VkFormat f, uint32_t width, uint32_t height, int32_t src_x = 0, int32_t src_y = 0, float t = 0.5f) {
     if (!ensure(width, height, f)) return false;
     Slot &cur = hist[hist_idx]; Slot &prev = hist[hist_idx ^ 1];
     hist_idx ^= 1; cur.seq = ++seq;
@@ -863,7 +863,7 @@ bool generate_midpoint(VkCommandBuffer cmd, VkImage src, VkFormat f, uint32_t wi
     z_cur.format = zfg::fmt; z_cur.width = width; z_cur.height = height; z_cur.usage = VK_IMAGE_USAGE_SAMPLED_BIT; z_cur.sequence = cur.seq;
     z_out.image = out_slot.img; z_out.view = out_slot.view; z_out.layout = VK_IMAGE_LAYOUT_GENERAL;
     z_out.format = zfg::fmt; z_out.width = width; z_out.height = height; z_out.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    zerofg::Status st = interp->Interpolate(cmd, ctx_idx++ % 3, z_prev, z_cur, 0.5f, z_out);
+    zerofg::Status st = interp->Interpolate(cmd, ctx_idx++ % 3, z_prev, z_cur, t, z_out);
     if (st != zerofg::Status::kSuccess) return false;
     b[1].oldLayout = VK_IMAGE_LAYOUT_GENERAL; b[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     b[1].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; b[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
@@ -1002,12 +1002,31 @@ int present_body(VkImage source,VkFormat source_format,uint32_t width,uint32_t h
     uint32_t z_h = fsr ? uint32_t(dh) : uint32_t(h);
     static uint64_t zfg_step = 0;
     bool zfg_run = zfg::enabled();
+    float zfg_t = 0.5f;
+    bool zfg_only_synth = false; // for 1.5x phase 0.667: output only the interpolated frame (1 output) instead of synth+real (2 outputs)
     if (zfg_run && zfg::mode == 3) {
-        // 1.5x (40 -> 60 FPS for 60 Hz): odd real frames present directly (0 hold-back), even real frames interpolate 1 midpoint = 3 outputs per 2 real frames
-        zfg_run = ((zfg_step++ & 1) == 0);
+        // True 1.5x (40 -> 60 FPS for 60 Hz) uniform 0.667-step cadence across 2 real frames (3 outputs in 50 ms):
+        //   even real frame:  1 output  -> interpolated t = 0.667f (VSync 2, 16.67 ms)
+        //   odd real frame:   2 outputs -> interpolated t = 0.333f (VSync 3, 33.33 ms) + paced 16.2 ms + real frame (VSync 4, 50.0 ms)
+        uint64_t s = zfg_step++;
+        if ((s & 1) == 0) { zfg_t = 0.667f; zfg_only_synth = true; }
+        else              { zfg_t = 0.333f; zfg_only_synth = false; }
     }
-    if (zfg_run && zfg::generate_midpoint(cmd, real_src, real_fmt, z_w, z_h, fsr ? 0 : bx, fsr ? 0 : y)) {
-        // 1. Blit & present synthesized midpoint frame (phase = 0.5) using slot 0 — NO CPU fence wait!
+    if (zfg_run && zfg::generate_midpoint(cmd, real_src, real_fmt, z_w, z_h, fsr ? 0 : bx, fsr ? 0 : y, zfg_t)) {
+        if (zfg_only_synth) {
+            // 1.5x even frame: blit synthesized t=0.667 frame as this frame's single output (uniform 0.667 motion step)
+            VkImageBlit zsrc = src;
+            zsrc.srcOffsets[0] = {0, 0, 0};
+            zsrc.srcOffsets[1] = {int32_t(z_w), int32_t(z_h), 1};
+            vkCmdBlitImage(cmd, zfg::out_slot.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &zsrc, filter);
+            VkMemoryBarrier source_read{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; source_read.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; source_read.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &source_read, 0, nullptr, 0, nullptr);
+            barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = 0;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        } else {
+        // 1. Blit & present synthesized frame (`zfg_t`: 0.5f for 2x, 0.333f for 1.5x) using slot 0 — NO CPU fence wait!
+
         VkImageBlit zsrc = src;
         zsrc.srcOffsets[0] = {0, 0, 0};
         zsrc.srcOffsets[1] = {int32_t(z_w), int32_t(z_h), 1};
@@ -1073,16 +1092,10 @@ int present_body(VkImage source,VkFormat source_format,uint32_t width,uint32_t h
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &source_read, 0, nullptr, 0, nullptr);
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = 0;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        }
     }
-    if(stamp){vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,present_queries,f*2+1);present_stamped[f]=true;}
-    if(nrr::mode==NRR_MODE_CHECK)nrr::probe_record(cmd,f,source,source_format,width,height,bx,y,bw,h,nrr_rect{dx,dy,dw,dh},extent.width,extent.height,filter==VK_FILTER_LINEAR,swap_format,!turned && sharpened?rcas::image:VK_NULL_HANDLE,rcas::sharpness);
-    if((r=vkEndCommandBuffer(cmd)))return r;VkPipelineStageFlags stage=turned?VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT:VK_PIPELINE_STAGE_TRANSFER_BIT;VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.waitSemaphoreCount=waited?0:1;submit.pWaitSemaphores=&acq;submit.pWaitDstStageMask=&stage;submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;submit.signalSemaphoreCount=1;submit.pSignalSemaphores=&finished[index];
-    if((r=vkQueueSubmit(queue,1,&submit,done)))return r;in_flight[f]=true;VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};pi.waitSemaphoreCount=1;pi.pWaitSemaphores=&finished[index];pi.swapchainCount=1;pi.pSwapchains=&swapchain;pi.pImageIndices=&index;
-#ifdef __OHOS__
-    {static int on=-1;if(on<0){const char *e=getenv("DM_PRESENT_TS");on=!(e&&*e=='0');}static int64_t tgt;double per=dm_present_period();
-     if(on&&per>0&&active){timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);int64_t now=int64_t(ts.tv_sec)*1000000000+ts.tv_nsec,p=int64_t(per*1e9),next=tgt?tgt+p:now;
-      if(tgt&&now>tgt+p+2000000)dm_present_late.fetch_add(1,std::memory_order_relaxed);if(next<now)next=now;if(next>now+2*p)next=now+p;tgt=next;OH_NativeWindow_NativeWindowHandleOpt(active,SET_DESIRED_PRESENT_TIMESTAMP,next);}}
 #endif
+
 #ifdef DM_GAME_DOOM
     dm_aperf_present(active,frame_rate_vote);
 #endif
