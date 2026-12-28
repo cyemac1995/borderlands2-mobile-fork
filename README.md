@@ -87,7 +87,7 @@ aspect.
                ├── shaders/    <-- Vulkan .xgs / shaders.xgspack bundles
                ├── drivers/    <-- (Optional) Adrenotools driver .zip packages
                └── env         <-- Auto-seeded on first launch
-Gamitin ang code nang may pag-iingat.
+
 
 Player Guide: Fork Settings & Controls
 
