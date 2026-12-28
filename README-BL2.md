@@ -100,4 +100,3 @@ Step 5: Copy Everything to Your Phone
 Copy your prepared folders into Internal Storage/Download/Borderlands2Mobile/:
 
 • Auto-Packing & Live Fallback (0.7.0-en_fork): On your first launch with *.xgs files in dm/shaders/, the app automatically packs them into a single indexed shaders.xgspack archive and removes the loose files. If any individual shader (such as an un-translated DLC effect) is missing during play, libdmsh_xlate.so will translate that missing shader live and merge it into shaders.xgspack on the next launch.
-If you want, I can update your main README.md and CHANGELOG.md with this exact clarification so users know libdmsh_xlate.so is a fallback for missing shaders rather than a replacement for the PC shader pack.
