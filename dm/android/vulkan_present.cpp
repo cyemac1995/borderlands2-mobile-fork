@@ -84,6 +84,8 @@ bool surface_properties_changed(){
 }
 std::vector<VkImage> images;VkCommandPool command_pool;VkCommandBuffer command;
 VkSemaphore acquired;std::vector<VkSemaphore> finished;VkFence fence;bool ready=false,swap_dirty=false;std::string shader_path;
+bool pm_fallback=false;
+VkPresentModeKHR active_pm=VK_PRESENT_MODE_FIFO_KHR;
 // [DOS2] NR-11 DM_NR_PRESENT (docs/dos2/nr/NR-11.md; the rules: gfx/nr/nr_present.h). 1 / 3: the swapchain images are also colour
 // attachments (and copy sources), each gets a view, and the engine renders the frame's last passes straight into an acquired image, so the
 // present of such a frame is only vkQueuePresentKHR. With the present thread on, that thread acquires the next image right after each job
@@ -480,8 +482,6 @@ int create_swap(){
     // the GPU idles between frames while the CPU records the next one; MAILBOX does not block (and does not tear) and lets the GPU run back
     // to back. The mode is tried as asked; if the surface rejects it the next create_swap() uses FIFO (the loader stub here has no
     // vkGetPhysicalDeviceSurfacePresentModesKHR, so the support list cannot be queried up front).
-    static bool pm_fallback=false;   // this process: the requested mode was rejected once
-    static VkPresentModeKHR active_pm=VK_PRESENT_MODE_FIFO_KHR;
     const bool in_gameplay = xbg_recent_draws() >= 350.0;
     VkPresentModeKHR pm=VK_PRESENT_MODE_FIFO_KHR;
     if(!pm_fallback && in_gameplay){ const char *e=getenv("DM_VK_PRESENT");
@@ -1027,7 +1027,7 @@ int present_body(VkImage source,VkFormat source_format,uint32_t width,uint32_t h
         // Pace real frame half a period after midpoint so SurfaceFlinger doesn't queue both frames into a latency well
         if (pt_on_thread) {
             double per = dm_present_period();
-            long half_ns = (per > 0.005 && per < 0.05) ? long(per * 0.48e9) : (mode == 2 ? 7800000L : 15800000L);
+            long half_ns = (per > 0.005 && per < 0.05) ? long(per * 0.48e9) : (zfg::mode == 2 ? 7800000L : 15800000L);
             struct timespec half_ts = {0, half_ns};
             nanosleep(&half_ts, nullptr);
         }
