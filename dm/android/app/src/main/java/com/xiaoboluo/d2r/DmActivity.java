@@ -66,6 +66,7 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     static native void nativeRefresh(float hz);
     static native void nativeSetLiveFpsZeroFg(int fps, int zfg);
     static native void nativeSetPipeLimit(int limit);
+    static native void nativeSetPresentMode(String mode);
     static native void nativeSetAnomalyLog(boolean on);
     static native void nativeCpuCores(int mode);
     static native void nativeFrameStats(float[] out);   // [DOOM] {fps, mean ms, max ms, GPU ms} over the last 0.5 s

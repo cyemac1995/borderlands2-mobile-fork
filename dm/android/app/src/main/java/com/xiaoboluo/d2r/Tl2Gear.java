@@ -820,14 +820,14 @@ final class Tl2Gear {
  }
 
 
- // ---- [BL2] ZeroFG Input Latency Mode (0 = Ultra-Low Latency MAILBOX + 1-slot queue, 1 = Balanced, 2 = Smooth FIFO)
+  // ---- [BL2] ZeroFG Input Latency Mode (2 = Smooth FIFO [default], 1 = Balanced MAILBOX, 0 = Ultra-Low Latency MAILBOX)
  static GearSettings.Section bl2ZeroFgLatency() {
      return new GearSettings.Section() {
          android.widget.SeekBar sb;
-         final String[] names = {"0: Ultra-Low Latency (MAILBOX + 1-slot)", "1: Balanced (MAILBOX + 2-slot)", "2: Smooth Pacing (FIFO)"};
+         final String[] names = {"0: Ultra-Low Latency (MAILBOX + 1-slot)", "1: Balanced (MAILBOX + 2-slot)", "2: Smooth Pacing (FIFO — Default)"};
          public void build(GearSettings g, LinearLayout box) {
-             g.heading(box, g.when("ZeroFG Input Latency", false));
-             int cur = Math.max(0, Math.min(2, g.gamePrefs().getInt("zerofg_latency", 0)));
+             g.heading(box, g.when("ZeroFG Input Latency", true));
+             int cur = Math.max(0, Math.min(2, g.gamePrefs().getInt("zerofg_latency", 2)));
              TextView val = g.note(box, names[cur]);
              sb = new android.widget.SeekBar(g.a);
              sb.setMax(2); sb.setProgress(cur);
@@ -837,25 +837,36 @@ final class Tl2Gear {
                  public void onStopTrackingTouch(android.widget.SeekBar s) {}
              });
              box.addView(sb);
-             g.note(box, "Lower values cut ZeroFG input lag by switching to MAILBOX presentation and flushing GPU draw chunks faster.");
+             g.note(box, "FIFO is default for smooth boot and pacing. MAILBOX automatically activates during 3D gameplay to cut input lag.");
          }
          public void save(GearSettings g, SharedPreferences.Editor game, SharedPreferences.Editor pad) {
-             game.putInt("zerofg_latency", sb.getProgress());
+             int lv = sb.getProgress();
+             game.putInt("zerofg_latency", lv);
+             String pm = (lv == 2) ? "fifo" : "mailbox";
+             try {
+                 Os.setenv("DM_VK_PRESENT", pm, true);
+                 if (lv == 0) Os.setenv("DM_GFX_MID_CHUNK_US", "2000", true);
+                 else if (lv == 1) Os.setenv("DM_GFX_MID_CHUNK_US", "2000", true);
+             } catch (ErrnoException ignored) {}
+             if (g.a instanceof DmActivity && ((DmActivity) g.a).libraryLoaded()) {
+                 try { DmActivity.nativeSetPresentMode(pm); } catch (Throwable ignored) {}
+             }
          }
          public void env(GearSettings g) throws ErrnoException {
-    int lv = Math.max(0, Math.min(2, g.gamePrefs().getInt("zerofg_latency", 0)));
-    if (lv == 0) {
-        Os.setenv("DM_VK_PRESENT", "mailbox", false);
-        Os.setenv("DM_GFX_MID_CHUNK_US", "500", false);
-    } else if (lv == 1) {
-        Os.setenv("DM_VK_PRESENT", "mailbox", false);
-        Os.setenv("DM_GFX_MID_CHUNK_US", "1000", false);
-    } else {
-        Os.setenv("DM_VK_PRESENT", "fifo", false);
-    }
-}
+             int lv = Math.max(0, Math.min(2, g.gamePrefs().getInt("zerofg_latency", 2)));
+             if (lv == 0) {
+                 Os.setenv("DM_VK_PRESENT", "mailbox", false);
+                 Os.setenv("DM_GFX_MID_CHUNK_US", "2000", false);
+             } else if (lv == 1) {
+                 Os.setenv("DM_VK_PRESENT", "mailbox", false);
+                 Os.setenv("DM_GFX_MID_CHUNK_US", "2000", false);
+             } else {
+                 Os.setenv("DM_VK_PRESENT", "fifo", false);
+             }
+         }
      };
  }
+
  // ---- [BL2] Vulkan Pipeline Cache Limit (takes effect immediately; dm/env DM_GFX_PIPE_LIMIT takes priority when set)
   static boolean bl2PipeFromEnv = false;
 
