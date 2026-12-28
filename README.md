@@ -62,7 +62,7 @@ aspect.
 | Document | Contents |
 | --- | --- |
 | [CHANGELOG.md](ChangelogBL2Fork.md) | Complete file-by-file technical changelog of everything added and fixed in `0.7.0-en_fork` |
-| [README-BL2.md](README.md) | Build and run: data layout on the phone, `dm/env` switches, APK build, shader bundles |
+| [README-BL2.md](README-BL2.md) | Instructions to game data extraction and shaders translation on PC |
 | [READ-BL2FORK.MD](ReadmeBL2Fork.md) | 
 | [docs/BL2-CHEATS.md](docs/BL2-CHEATS.md) | The `cheat.req` console and the AI-teammate hooks |
 
