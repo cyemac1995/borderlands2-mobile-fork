@@ -2635,11 +2635,6 @@ static double present_auto_hz(double screen_hz) {
     { int t = dm_dos2_fps();
       if (t >= 0) {
           double hz = dos2_pace_hz(screen_hz, t);
-          // [NR-BN] DM_PACE_ADAPT=1 (default off; before, DOS2 ignored it): a target of 60 or less that the frame cannot hold steps down to
-          // the highest sustainable integer fraction of the refresh (pace_adapt_tick: misses of the display slot; 120 Hz: 60 -> 40 -> 30,
-          // 90 Hz: 45 -> 30), never above the target. The 18.11 Fort Joy windows (bottleneck 17-21 ms, frames quantized to 16.7 / 33.3 /
-          // 50 ms by the 60 Hz beat, 22-40 fps) would show an even 40 on the Mi 14's 120 Hz panel. g_dos2_target_period_ns keeps the gear
-          // target for the DRS controller (hle_dos2_quality.c), so DRS still works towards 60.
           g_dos2_target_hz = hz;
           if (t > 0 && t <= 60 && hz > 0 && screen_hz > 0 && pace_adapt_enabled()) {
               const double a = screen_hz / nvn_adaptive_divisor(screen_hz, g_pa_k, g_pa_screen_hz);
@@ -2649,15 +2644,21 @@ static double present_auto_hz(double screen_hz) {
       } }
 #endif
 #ifdef __ANDROID__
-    // Android has no Metal display-link pacer, so apply the power-saving target here.
     if (mtl_fps_target() == 30) return dm_pace_hz(screen_hz, 30);
 #endif
     // 自适应目标是最高60，而旧Apple策略是至少60；两者不共用取整方向。首帧/刷新率改变也受上限约束。
     // Adaptive pacing caps at 60; the legacy Apple policy has a floor of 60. Cap the first frame and refresh changes too.
     if (pace_adapt_enabled() && screen_hz > 0) return screen_hz / nvn_adaptive_divisor(screen_hz, g_pa_k, g_pa_screen_hz);
-    if (present_cap_hz() > 0) return nvn_pace_cap_hz(screen_hz, present_cap_hz());
+    double cap = present_cap_hz();
+    if (cap > 0) {
+        if (cap == 40.0 || cap == 80.0 || (getenv("DM_PRESENT_EXACT") && atoi(getenv("DM_PRESENT_EXACT")))) {
+            return cap;
+        }
+        return nvn_pace_cap_hz(screen_hz, cap);
+    }
     return dm_pace_hz(screen_hz, 60);
 }
+
 static int g_hz = -1, g_display_mode, g_hz_auto;   // g_hz_auto：有窗口、没用 DM_PRESENT_HZ 钉住——帧率跟着窗口所在屏的刷新率取整除档（每帧重读，换屏即换） | g_hz_auto: has a window and not pinned by DM_PRESENT_HZ; the frame rate takes the evenly dividing tier of the refresh rate of the screen the window is on (re-read every frame, changes with the screen)
 void nvn_present_config(int hz, int display_mode) { g_hz = hz; g_display_mode = display_mode; g_hz_auto = 0; }
 double front_display_refresh(char *name, size_t n);
