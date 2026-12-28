@@ -58,6 +58,7 @@ static VkResult pt_queue_wait_idle(VkQueue q){PtQLock l;return vkQueueWaitIdle(q
 #define vkQueuePresentKHR pt_queue_present
 #define vkQueueWaitIdle pt_queue_wait_idle
 extern "C" double dm_present_period(void);
+extern "C" double xbg_recent_draws(void);
 #ifdef DM_GAME_DOS2
 extern "C" float dm_dos2_fps_vote(float marker);   // gfx/vulkan/nvn_vk.c: the window vote for DM_DOS2_FPS
 #endif
@@ -463,7 +464,7 @@ int create_swap(){
     ci.minImageCount=std::max(2u,cap.minImageCount);
 #endif
 #ifdef DM_ZEROFG
-    if (zfg::enabled()) ci.minImageCount = std::max(4u, cap.minImageCount);
+    if (zfg::enabled()) ci.minImageCount = std::max(3u, cap.minImageCount);
 #endif
     if(cap.maxImageCount)ci.minImageCount=std::min(ci.minImageCount,cap.maxImageCount);ci.imageFormat=sf.format;ci.imageColorSpace=sf.colorSpace;ci.imageExtent=extent;ci.imageArrayLayers=1;ci.imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     // [DOS2] NR-11: colour attachment (the engine's last passes) and copy source (an aborted frame copies the image back into the window texture)
@@ -480,9 +481,12 @@ int create_swap(){
     // to back. The mode is tried as asked; if the surface rejects it the next create_swap() uses FIFO (the loader stub here has no
     // vkGetPhysicalDeviceSurfacePresentModesKHR, so the support list cannot be queried up front).
     static bool pm_fallback=false;   // this process: the requested mode was rejected once
+    static VkPresentModeKHR active_pm=VK_PRESENT_MODE_FIFO_KHR;
+    const bool in_gameplay = xbg_recent_draws() >= 350.0;
     VkPresentModeKHR pm=VK_PRESENT_MODE_FIFO_KHR;
-    if(!pm_fallback){ const char *e=getenv("DM_VK_PRESENT");
+    if(!pm_fallback && in_gameplay){ const char *e=getenv("DM_VK_PRESENT");
       if(e&&*e){ if(!strcmp(e,"mailbox"))pm=VK_PRESENT_MODE_MAILBOX_KHR; else if(!strcmp(e,"immediate"))pm=VK_PRESENT_MODE_IMMEDIATE_KHR; } }
+    active_pm = pm;
     ci.presentMode=pm;ci.clipped=VK_TRUE;ci.oldSwapchain=swapchain;VkSwapchainKHR replacement=VK_NULL_HANDLE;r=vkCreateSwapchainKHR(device,&ci,nullptr,&replacement);
     // 创建失败也会退休oldSwapchain；重试不得继续传入退休句柄。
     // Even failed creation retires oldSwapchain; never pass that retired handle on retry.
@@ -1020,6 +1024,14 @@ int present_body(VkImage source,VkFormat source_format,uint32_t width,uint32_t h
         zpi.swapchainCount = 1; zpi.pSwapchains = &swapchain; zpi.pImageIndices = &index;
         vkQueuePresentKHR(queue, &zpi);
 
+        // Pace real frame half a period after midpoint so SurfaceFlinger doesn't queue both frames into a latency well
+        if (pt_on_thread) {
+            double per = dm_present_period();
+            long half_ns = (per > 0.005 && per < 0.05) ? long(per * 0.48e9) : (mode == 2 ? 7800000L : 15800000L);
+            struct timespec half_ts = {0, half_ns};
+            nanosleep(&half_ts, nullptr);
+        }
+
         // 2. Now that `index` is handed to SurfaceFlinger, acquire `index2` on slot 1 (overlap) with ZERO mid-frame fence wait!
         f = overlap_pool ? 1 : 0;
         pool = f ? overlap_pool : command_pool;
@@ -1083,9 +1095,21 @@ int present_body(VkImage source,VkFormat source_format,uint32_t width,uint32_t h
     if((rebuild||pr==VK_SUBOPTIMAL_KHR)&&surface_properties_changed())swap_dirty=true;
     // [DOS2] NR-20: while pre-rotated, the surface's transform is also polled (a turn of the phone the WSI does not report as SUBOPTIMAL)
     if(nrr::mode){if(turned && !swap_dirty && ++nrr::polls%NRR_POLL==0 && surface_properties_changed())swap_dirty=true;nrr::frame(turned,turned && sharpened);}
+
+    if (!pm_fallback && !swap_dirty) {
+        const char *e = getenv("DM_VK_PRESENT");
+        VkPresentModeKHR want = VK_PRESENT_MODE_FIFO_KHR;
+        if (e && *e && xbg_recent_draws() >= 350.0) {
+            if (!strcmp(e, "mailbox")) want = VK_PRESENT_MODE_MAILBOX_KHR;
+            else if (!strcmp(e, "immediate")) want = VK_PRESENT_MODE_IMMEDIATE_KHR;
+        }
+        if (want != active_pm) swap_dirty = true;
+    }
+
     return 0;
     }
 }
+  
 // [DOS2] NR-11: the present of a frame the engine rendered into swapchain image `index` (its last batch signals finished[index]); the caller
 // holds render_mutex. A swapchain recreated since the take: the frame is lost (counted), the next present goes the old way and recreates.
 int nrp_direct_present(uint32_t index,uint64_t g){
@@ -1469,4 +1493,9 @@ extern "C" void dm_android_vk_set_zerofg(int mode) {
 #else
     (void)mode;
 #endif
+}
+
+extern "C" void dm_android_vk_set_present_mode(const char *mode) {
+    (void)mode;
+    swap_dirty = true;
 }

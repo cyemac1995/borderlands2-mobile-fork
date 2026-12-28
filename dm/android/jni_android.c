@@ -1282,3 +1282,16 @@ Java_com_xiaoboluo_d2r_DmActivity_nativeSetPipeLimit(JNIEnv *env, jclass cls, ji
     (void)env; (void)cls;
     xbg_game_set_pipe_limit((int)limit);
 }
+extern void dm_android_vk_set_present_mode(const char *mode);
+
+JNIEXPORT void JNICALL
+Java_com_xiaoboluo_d2r_DmActivity_nativeSetPresentMode(JNIEnv *env, jclass cls, jstring mode) {
+    (void)cls;
+    if (!mode) return;
+    const char *m = (*env)->GetStringUTFChars(env, mode, NULL);
+    if (m) {
+        setenv("DM_VK_PRESENT", m, 1);
+        dm_android_vk_set_present_mode(m);
+        (*env)->ReleaseStringUTFChars(env, mode, m);
+    }
+}
